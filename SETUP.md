@@ -44,6 +44,10 @@ rustup). Each step below says what it installs.
 - `clang-cl` or `libclang` not found: check step 2 and open a new terminal.
 - `aws-lc-sys` asks for NASM: set `AWS_LC_SYS_PREBUILT_NASM=1` (step 5) or `winget install NASM.NASM`.
 - `link.exe` or Windows SDK errors: rerun step 1 and make sure the C++ workload is installed.
+- `error STL1000: Unexpected compiler version, expected Clang NN or newer`: your Visual
+  Studio's C++ headers are newer than your LLVM. Update LLVM (`winget upgrade LLVM.LLVM`),
+  or use Visual Studio 2022 Build Tools as in step 1. As a last resort, set
+  `BINDGEN_EXTRA_CLANG_ARGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`.
 - Path too long: clone to `C:\rb` instead.
 - Out of disk: `cargo clean`, free space, rebuild.
 

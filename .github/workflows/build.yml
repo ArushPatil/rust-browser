@@ -20,8 +20,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # windows-2022 has Visual Studio 2022 (MSVC 14.4x). windows-latest moved to
+          # Visual Studio 2026, whose C++ headers need Clang 22+, newer than the runner's
+          # LLVM, so mozangle's and mozjs's bindgen steps fail there.
           - name: windows
-            os: windows-latest
+            os: windows-2022
             exe: spike.exe
           - name: macos
             os: macos-latest
@@ -37,6 +40,9 @@ jobs:
         with:
           # Servo takes a long time to build; keep the cache even when a later step fails.
           cache-on-failure: true
+          # Keep caches apart per runner image: C++ objects from one MSVC version
+          # don't link with an older one.
+          key: ${{ matrix.os }}
 
       - name: Use clang-cl from the runner's LLVM (Windows)
         if: runner.os == 'Windows'
