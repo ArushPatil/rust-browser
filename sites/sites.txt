@@ -1,0 +1,37 @@
+# Sites the step 1 spike loads in Servo, one URL per line. Lines starting with # are skipped.
+# Mix: simple documents, news, reference, developer tools, shops, web apps and media.
+# Expected to work in Servo today
+https://example.com/
+https://en.wikipedia.org/wiki/Rust_(programming_language)
+https://servo.org/
+https://www.rust-lang.org/
+https://doc.rust-lang.org/book/
+https://docs.rs/
+https://news.ycombinator.com/
+https://lite.cnn.com/
+https://text.npr.org/
+https://developer.mozilla.org/en-US/
+https://www.gutenberg.org/
+https://archive.org/
+# News and reference with heavier layout
+https://www.bbc.com/news
+https://www.theguardian.com/international
+https://www.reuters.com/
+https://stackoverflow.com/questions
+https://www.weather.gov/
+# Developer sites and web apps
+https://github.com/servo/servo
+https://gitlab.com/explore
+https://crates.io/
+https://codepen.io/
+https://www.figma.com/
+# Shops
+https://www.amazon.in/
+https://www.flipkart.com/
+https://www.ikea.com/in/en/
+# Social and media (often need WebView2)
+https://www.reddit.com/
+https://x.com/
+https://www.youtube.com/
+https://open.spotify.com/
+https://www.netflix.com/in/

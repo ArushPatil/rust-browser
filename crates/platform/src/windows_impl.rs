@@ -1,0 +1,130 @@
+use std::collections::{HashMap, VecDeque};
+use std::mem::size_of;
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::ProcessStatus::{
+    GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
+    PROCESS_MEMORY_COUNTERS_EX,
+};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+use crate::{MemorySnapshot, ProcessMemory};
+
+/// Closes a handle when dropped.
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        // SAFETY: we own this handle and close it exactly once.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+struct Entry {
+    parent: u32,
+    name: String,
+}
+
+fn list_processes() -> Result<HashMap<u32, Entry>, String> {
+    // SAFETY: plain Win32 call; the returned handle is closed by `OwnedHandle`.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
+        .map_err(|e| format!("CreateToolhelp32Snapshot: {e}"))?;
+    let snapshot = OwnedHandle(snapshot);
+
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut processes = HashMap::new();
+    // SAFETY: `entry` is a properly sized PROCESSENTRY32W with dwSize set.
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) }.is_ok();
+    while more {
+        let len = entry
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        processes.insert(
+            entry.th32ProcessID,
+            Entry {
+                parent: entry.th32ParentProcessID,
+                name: String::from_utf16_lossy(&entry.szExeFile[..len]),
+            },
+        );
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) }.is_ok();
+    }
+    Ok(processes)
+}
+
+fn process_memory(pid: u32) -> Option<(u64, u64)> {
+    // SAFETY: plain Win32 call; the handle is closed by `OwnedHandle`.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let handle = OwnedHandle(handle);
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    // SAFETY: PROCESS_MEMORY_COUNTERS_EX starts with the PROCESS_MEMORY_COUNTERS fields,
+    // and `cb` tells the API how large the buffer really is.
+    unsafe {
+        GetProcessMemoryInfo(
+            handle.0,
+            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        )
+    }
+    .ok()?;
+    Some((counters.PrivateUsage as u64, counters.WorkingSetSize as u64))
+}
+
+fn system_commit_bytes() -> Result<u64, String> {
+    let mut info = PERFORMANCE_INFORMATION {
+        cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a properly sized PERFORMANCE_INFORMATION.
+    unsafe { GetPerformanceInfo(&mut info, size_of::<PERFORMANCE_INFORMATION>() as u32) }
+        .map_err(|e| format!("GetPerformanceInfo: {e}"))?;
+    Ok(info.CommitTotal as u64 * info.PageSize as u64)
+}
+
+pub(crate) fn snapshot_process_tree() -> Result<MemorySnapshot, String> {
+    let all = list_processes()?;
+    let root = std::process::id();
+
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (pid, entry) in &all {
+        // A pid can be its own "parent" (System Idle); skip that loop.
+        if *pid != entry.parent {
+            children.entry(entry.parent).or_default().push(*pid);
+        }
+    }
+
+    let mut processes = Vec::new();
+    let mut queue = VecDeque::from([root]);
+    while let Some(pid) = queue.pop_front() {
+        let Some(entry) = all.get(&pid) else { continue };
+        if let Some((private_bytes, working_set_bytes)) = process_memory(pid) {
+            processes.push(ProcessMemory {
+                pid,
+                parent_pid: entry.parent,
+                name: entry.name.clone(),
+                private_bytes,
+                working_set_bytes,
+            });
+        }
+        if let Some(kids) = children.get(&pid) {
+            queue.extend(kids.iter().copied());
+        }
+    }
+
+    Ok(MemorySnapshot {
+        total_private_bytes: processes.iter().map(|p| p.private_bytes).sum(),
+        total_working_set_bytes: processes.iter().map(|p| p.working_set_bytes).sum(),
+        processes,
+        system_commit_bytes: system_commit_bytes()?,
+    })
+}

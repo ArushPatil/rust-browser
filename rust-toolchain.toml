@@ -1,0 +1,4 @@
+# The toolchain this project was built and tested with. rustup installs it automatically.
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy", "rust-analyzer"]

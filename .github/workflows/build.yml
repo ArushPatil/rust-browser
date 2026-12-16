@@ -1,0 +1,64 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # aws-lc-sys: use its prebuilt assembly instead of needing NASM on Windows.
+  AWS_LC_SYS_PREBUILT_NASM: 1
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            exe: spike.exe
+          - name: macos
+            os: macos-latest
+            exe: spike
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (version from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Cache Cargo and the Servo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Servo takes a long time to build; keep the cache even when a later step fails.
+          cache-on-failure: true
+
+      - name: Use clang-cl from the runner's LLVM (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build the spike
+        run: cargo build -p spike --locked
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Clippy
+        run: cargo clippy --workspace --locked -- -D warnings
+
+      - name: Upload the spike app
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-${{ matrix.name }}
+          path: |
+            target/debug/${{ matrix.exe }}
+            sites/sites.txt
+          if-no-files-found: error
