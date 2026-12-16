@@ -14,22 +14,30 @@ Verified in the cloud session (Linux, software OpenGL):
 - `engine-system` and `platform` compile for `x86_64-pc-windows-msvc` with no warnings.
 - `cargo test` and `cargo clippy` pass.
 
+CI (GitHub Actions):
+- macOS: build, tests and clippy pass; the `spike-macos` artifact is uploaded.
+- Windows: the first run on `windows-latest` failed after 47 minutes in `mozangle`'s
+  bindgen step. That image now has Visual Studio 2026, whose C++ headers need Clang 22+,
+  newer than the runner's LLVM. Our own Windows crates (engine-system, platform) compiled
+  fine there. CI now uses `windows-2022` (Visual Studio 2022).
+- Windows on `windows-2022`: build, tests and clippy pass (run 49914609756, 43 minutes
+  from a cold cache); the `spike-windows` artifact is uploaded. Later runs reuse the cache.
+
 Not verified yet:
-- The Windows build of the whole app (Servo needs MSVC + clang-cl; see the GitHub Actions
-  run on main, and SETUP.md).
 - Anything involving WebView2 at runtime: side-by-side layout, F1/F2 z-order checks,
   WebView2 memory.
 - Real sites: the cloud machine couldn't reach the internet from Servo.
 
 ## Next steps
 
-1. Check the latest GitHub Actions run. If the Windows or macOS job failed, fix it first.
-2. On the Windows laptop, follow SETUP.md, then run the three modes and record here:
+1. On the Windows laptop, either download the `spike-windows` artifact from the latest
+   Actions run (no build needed) or follow SETUP.md to build it. Then run the three modes
+   and record here:
    - `memory --engine servo` and `memory --engine system` (use `--release`):
      `one_tab`, `all_tabs`, `after_close_settled` MiB and `returned_fraction`.
    - `sites`: count of complete / timeout / crashed, and the `looks_right` column.
    - Side by side: flicker, blank frames, z-order with F1 (swap) and F2 (overlap).
-3. Decide step 2's UI approach from what step 1 showed.
+2. Decide step 2's UI approach from what step 1 showed.
 
 ## Open problems and things to watch
 
