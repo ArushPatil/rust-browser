@@ -110,15 +110,33 @@
   .icon:hover:not(:disabled) { background: var(--hover); }
   .icon:active:not(:disabled) { background: var(--press); }
   .icon:disabled { opacity: .35; }
-  #address {
-    flex: 1; min-width: 80px; height: 32px; margin: 0 6px; padding: 0 14px;
-    font-family: inherit; font-size: 13.5px; color: var(--text);
-    background: var(--field); border: 1px solid transparent; border-radius: 16px; outline: none;
-    transition: background .1s ease, border-color .1s ease;
+  #field {
+    flex: 1; min-width: 80px; height: 32px; margin: 0 6px; padding: 0 4px 0 10px;
+    display: flex; align-items: center; gap: 6px;
+    background: var(--field); border: 1px solid transparent; border-radius: 16px;
+    transition: background .1s ease, border-color .1s ease, box-shadow .1s ease;
   }
-  #address:hover { border-color: var(--line); }
-  #address:focus { background: var(--field-focus); border-color: var(--accent); }
+  #field:hover { border-color: var(--line); }
+  #field:focus-within {
+    background: var(--field-focus); border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  #address {
+    flex: 1; min-width: 0; height: 100%; padding: 0 2px; border: 0; outline: none;
+    background: none; font-family: inherit; font-size: 13.5px; color: var(--text);
+  }
   #address::placeholder { color: var(--muted); }
+  #site { flex: none; display: flex; align-items: center; gap: 4px; color: var(--muted);
+          font-size: 12px; white-space: nowrap; }
+  #site[hidden] { display: none; }
+  #site.insecure { color: #b35900; font-weight: 500; }
+  @media (prefers-color-scheme: dark) { #site.insecure { color: #f0a050; } }
+  #star { width: 26px; height: 26px; border-radius: 13px; flex: none; display: grid;
+          place-items: center; color: var(--muted); }
+  #star:hover { background: var(--hover); color: var(--text); }
+  #star[hidden] { display: none; }
+  #star.on { color: var(--accent); }
+  #star.on svg { fill: currentColor; }
   #zoom {
     height: 28px; padding: 0 10px; margin-right: 4px; border-radius: 14px; color: var(--muted);
     font-weight: 500; border: 1px solid var(--line);
@@ -206,8 +224,14 @@
     <button class="icon" id="reload" title="Reload (Ctrl+R)">
       <svg width="18" height="18" viewBox="0 0 18 18"><path d="M14.5 9a5.5 5.5 0 1 1-1.6-3.9M15 3v3.5h-3.5"/></svg>
     </button>
-    <input id="address" spellcheck="false" autocomplete="off"
-           placeholder="Search or type a web address">
+    <div id="field">
+      <span id="site" hidden></span>
+      <input id="address" spellcheck="false" autocomplete="off"
+             placeholder="Search or type a web address">
+      <button id="star" title="Bookmark this page (Ctrl+D)" hidden>
+        <svg width="15" height="15" viewBox="0 0 16 16"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>
+      </button>
+    </div>
     <button id="zoom" title="Reset zoom (Ctrl+0)" hidden>100%</button>
     <div class="pill" id="notice" hidden>
       <span id="notice-text"></span>
@@ -338,6 +362,24 @@
     } else if (!editing) {
       address.value = state.address;
     }
+    // What the field says about the connection: a lock for https, a warning for http.
+    const site = $("site");
+    const lock = '<svg width="11" height="12" viewBox="0 0 11 12"><rect x="1.5" y="5.5" width="8" height="5.5" rx="1"/><path d="M3.3 5.5V3.8a2.2 2.2 0 0 1 4.4 0v1.7"/></svg>';
+    const scheme = editing ? "" : state.address.split(":")[0];
+    site.hidden = scheme !== "https" && scheme !== "http";
+    site.classList.toggle("insecure", scheme === "http");
+    if (scheme === "https" && site.dataset.kind !== "https") {
+      site.innerHTML = lock;
+      site.title = "Connection is encrypted";
+    } else if (scheme === "http" && site.dataset.kind !== "http") {
+      site.textContent = "Not secure";
+      site.title = "This page isn't encrypted. Don't type passwords or card details here.";
+    }
+    site.dataset.kind = scheme;
+    const star = $("star");
+    star.hidden = state.bookmarked === null || state.bookmarked === undefined || editing;
+    star.classList.toggle("on", state.bookmarked === true);
+    star.title = state.bookmarked ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)";
     const zoom = $("zoom");
     zoom.hidden = state.zoom === 100;
     zoom.textContent = state.zoom + "%";
@@ -392,10 +434,14 @@
       send({ cmd: "focus_address" });
     }
   });
-  address.addEventListener("focus", () => { editing = true; address.select(); });
+  address.addEventListener("focus", () => {
+    editing = true;
+    address.select();
+    if (state) render();
+  });
   address.addEventListener("blur", () => {
     editing = false;
-    if (state) address.value = state.address;
+    if (state) { address.value = state.address; render(); }
   });
   address.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && address.value.trim()) {
@@ -417,6 +463,7 @@
   $("forward").addEventListener("click", () => send({ cmd: "forward" }));
   $("reload").addEventListener("click", () => send({ cmd: "reload" }));
   $("zoom").addEventListener("click", () => send({ cmd: "zoom_reset" }));
+  $("star").addEventListener("click", () => send({ cmd: "toggle_bookmark" }));
   for (const button of $("modes").children) {
     button.addEventListener("click", () => send({ cmd: "switch_mode", mode: button.dataset.mode }));
   }
@@ -438,6 +485,7 @@
     let message = null;
     if (ctrl && e.shiftKey && key === "n") message = { cmd: "switch_mode", mode: "private" };
     else if (ctrl && key === "t") message = { cmd: "new_tab" };
+    else if (ctrl && !e.shiftKey && key === "d") message = { cmd: "toggle_bookmark" };
     else if (ctrl && key === "w") message = { cmd: "close_tab" };
     else if (ctrl && key === "l") { window.ui.focusAddress(); e.preventDefault(); return; }
     else if ((ctrl && key === "r") || e.key === "F5") message = { cmd: "reload" };

@@ -62,7 +62,27 @@ jobs:
         shell: pwsh
         timeout-minutes: 20
         run: |
-          $p = Start-Process -FilePath target\release\browser.exe -ArgumentList '--self-test', "$PWD\selftest-report.json" -Wait -PassThru
+          New-Item -ItemType Directory -Force shots | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $p = Start-Process -FilePath target\release\browser.exe -ArgumentList '--self-test', "$PWD\shots\selftest-report.json" -PassThru
+          # The self-test asks for pictures of the screen by writing shot-request files.
+          while (-not $p.HasExited) {
+            foreach ($request in Get-ChildItem shots -Filter 'shot-request-*' -ErrorAction SilentlyContinue) {
+              $name = $request.Name.Substring(13)
+              try {
+                $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+                $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+                $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+                $bitmap.Save("$PWD\shots\$name.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                $graphics.Dispose(); $bitmap.Dispose()
+              } catch { Write-Warning "screenshot $name failed: $_" }
+              Remove-Item $request.FullName -ErrorAction SilentlyContinue
+            }
+            Start-Sleep -Milliseconds 400
+          }
+          $p.WaitForExit()
+          Copy-Item shots\selftest-report.* . -ErrorAction SilentlyContinue
           if (Test-Path selftest-report.json) { Get-Content selftest-report.json }
           if (Test-Path selftest-report.log) { Get-Content selftest-report.log -Tail 120 }
           if ($p.ExitCode -ne 0) { Write-Error "self-test failed (exit code $($p.ExitCode))"; exit 1 }
@@ -75,6 +95,7 @@ jobs:
           path: |
             selftest-report.json
             selftest-report.log
+            shots/*.png
           if-no-files-found: warn
 
       - name: Package the Windows build

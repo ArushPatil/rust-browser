@@ -137,6 +137,10 @@ impl SelfTest {
         let steps: &[(&'static str, Step)] = &[
             ("browser starts and shows a tab", Self::start),
             ("a page loads", Self::first_page),
+            (
+                "a bookmark saves and shows on the new tab page",
+                Self::bookmarks,
+            ),
             ("20 busy tabs open and load", Self::busy_tabs),
             (
                 "hidden tabs are suspended and idle CPU is low",
@@ -302,6 +306,14 @@ impl SelfTest {
             .collect();
         for id in ids {
             r.close_tab(id);
+        }
+    }
+
+    /// Asks for a picture of the screen, named `name`. The Windows build job watches for
+    /// these files and takes the pictures, so the interface can be looked at.
+    fn screenshot(&self, name: &str) {
+        if let Some(dir) = self.report_path.parent() {
+            let _ = std::fs::write(dir.join(format!("shot-request-{name}")), b"");
         }
     }
 
@@ -536,6 +548,67 @@ impl SelfTest {
         Progress::Pass(detail)
     }
 
+    fn bookmarks(&mut self, r: &mut Running) -> Progress {
+        let page = self.url("/page?n=0").to_string();
+        match self.stage {
+            0 => {
+                self.screenshot("1-page");
+                self.stage = 1;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 if self.after(3) => {
+                r.run(ui::Command::ToggleBookmark);
+                if !r.bookmarks.contains(&page) {
+                    return Progress::Fail(format!("{page} wasn't bookmarked"));
+                }
+                r.sync_interface();
+                if r.shown.as_ref().and_then(|state| state.bookmarked) != Some(true) {
+                    return Progress::Fail("the star doesn't show the bookmark".into());
+                }
+                self.screenshot("2-starred");
+                self.stage = 2;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            2 if self.after(3) => {
+                r.open_new_tab(None);
+                self.stage = 3;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            3 if self.after(3) => {
+                self.screenshot("3-new-tab");
+                self.stage = 4;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            4 if self.after(3) => {
+                let url = Self::active_url(r);
+                let shows = ui::is_new_tab(&url) && url.contains("127.0.0.1");
+                let saved = platform::data_dir()
+                    .map(|dir| dir.join("bookmarks.json"))
+                    .and_then(|path| std::fs::read_to_string(path).ok())
+                    .is_some_and(|text| text.contains("127.0.0.1"));
+                let new_tab = r.space.tabs.active().map(|tab| tab.id);
+                if let Some(id) = new_tab {
+                    r.close_tab(id);
+                }
+                r.run(ui::Command::ToggleBookmark);
+                let removed = !r.bookmarks.contains(&page);
+                match (shows, saved, removed) {
+                    (true, true, true) => {
+                        Progress::Pass("saved to disk, shown as a tile, removed again".into())
+                    }
+                    _ => Progress::Fail(format!(
+                        "tile on new tab page: {shows}; saved to disk: {saved}; removed: {removed}"
+                    )),
+                }
+            }
+            _ => Progress::Wait,
+        }
+    }
+
     fn churn(&mut self, r: &mut Running) -> Progress {
         if self.churn_left > 0 {
             let url = self.url(&format!("/page?n=c{}", self.churn_left));
@@ -608,7 +681,13 @@ impl SelfTest {
             .notice
             .as_ref()
             .is_some_and(|n| n.action == Some(ui::NoticeAction::OpenAnyway));
-        if stopped && self.after(1) {
+        if stopped && self.stage == 1 {
+            self.screenshot("4-lookalike-warning");
+            self.stage = 2;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        if stopped && self.after(2) {
             let url = Self::active_url(r);
             if url.contains("hdfcbnak") {
                 return Progress::Fail(format!("the page loaded anyway: {url}"));
@@ -673,7 +752,13 @@ impl SelfTest {
                     .notice
                     .as_ref()
                     .is_some_and(|n| n.action == Some(ui::NoticeAction::OpenInEveryday));
-                if stopped {
+                if stopped && self.stage == 2 {
+                    self.screenshot("5-focus-blocked");
+                    self.stage = 3;
+                    self.mark = Instant::now();
+                    return Progress::Wait;
+                }
+                if stopped && self.stage == 3 && self.after(2) {
                     r.rules.end_focus();
                     let text = r
                         .notice
@@ -681,6 +766,9 @@ impl SelfTest {
                         .map(|n| n.text.clone())
                         .unwrap_or_default();
                     return Progress::Pass(format!("stopped: {text}"));
+                }
+                if self.stage == 3 {
+                    return Progress::Wait;
                 }
                 if Self::active_url(r).contains("youtube") {
                     return Progress::Fail("youtube.com loaded during a Focus session".into());

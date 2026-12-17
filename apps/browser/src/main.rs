@@ -10,6 +10,7 @@
 mod activity;
 mod address;
 mod app;
+mod bookmarks;
 mod modes;
 mod policy;
 mod tabs;

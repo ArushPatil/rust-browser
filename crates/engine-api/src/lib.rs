@@ -121,6 +121,8 @@ pub enum Shortcut {
     ZoomReset,
     /// Ctrl+Shift+N: switch to Private mode.
     PrivateMode,
+    /// Ctrl+D: bookmark the page, or remove its bookmark.
+    Bookmark,
 }
 
 impl Shortcut {
@@ -147,6 +149,7 @@ impl Shortcut {
             other => match other.to_ascii_lowercase().as_str() {
                 "t" if !shift => Self::NewTab,
                 "n" if shift => Self::PrivateMode,
+                "d" if !shift => Self::Bookmark,
                 "w" if !shift => Self::CloseTab,
                 "r" => Self::Reload,
                 "l" => Self::FocusAddress,

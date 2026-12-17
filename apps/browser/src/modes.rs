@@ -135,6 +135,7 @@ impl Rules {
 
     pub fn from_policy(loaded: policy::Loaded) -> Self {
         let policy = &loaded.policy;
+        crate::address::set_search_engine(policy.search_engine.unwrap_or_default());
         let bank_sites = if policy.bank.only_these_sites {
             SiteList::new(&policy.bank.sites)
         } else {

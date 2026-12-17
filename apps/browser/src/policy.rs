@@ -23,6 +23,8 @@ pub struct Policy {
     pub bank: BankPolicy,
     pub private: PrivatePolicy,
     pub warnings: WarningPolicy,
+    /// `google` (the default), `bing` or `duckduckgo`.
+    pub search_engine: Option<crate::address::SearchEngine>,
 }
 
 #[derive(Debug, Default, Deserialize)]

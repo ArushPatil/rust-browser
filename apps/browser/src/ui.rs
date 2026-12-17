@@ -62,6 +62,8 @@ pub enum Command {
     EndFocus,
     /// Start a new Focus session.
     StartFocus,
+    /// Bookmark the page showing, or remove its bookmark.
+    ToggleBookmark,
 }
 
 impl Command {
@@ -86,6 +88,7 @@ impl Command {
             S::PrivateMode => Self::SwitchMode {
                 mode: Mode::Private,
             },
+            S::Bookmark => Self::ToggleBookmark,
         }
     }
 
@@ -154,6 +157,9 @@ pub struct State {
     pub notice: Option<Notice>,
     /// Minutes left in the Focus session, shown in Focus mode.
     pub focus_minutes: Option<u32>,
+    /// Whether the page showing is bookmarked; `None` hides the star (no web page, or a
+    /// mode that keeps nothing).
+    pub bookmarked: Option<bool>,
 }
 
 impl State {
@@ -172,14 +178,72 @@ pub fn new_tab_url() -> engine_api::Url {
 }
 
 /// The page a new tab opens on in a mode: a search box, or in Bank mode a few bank links.
+#[cfg(test)]
 pub fn new_tab_url_for(mode: Mode) -> engine_api::Url {
+    new_tab_url_with(mode, &[])
+}
+
+/// Escapes text for HTML.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Tiles for the first bookmarks, for the new tab page.
+fn bookmark_tiles(bookmarks: &[crate::bookmarks::Bookmark]) -> String {
+    if bookmarks.is_empty() {
+        return String::new();
+    }
+    let mut html = String::from("<nav>");
+    for mark in bookmarks.iter().take(8) {
+        let host = engine_api::Url::parse(&mark.url)
+            .ok()
+            .and_then(|url| {
+                url.host_str()
+                    .map(|h| h.trim_start_matches("www.").to_owned())
+            })
+            .unwrap_or_default();
+        let letter = host
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_owned());
+        html.push_str(&format!(
+            "<a href=\"{}\" title=\"{}\"><i>{}</i><span>{}</span></a>",
+            escape(&mark.url),
+            escape(&mark.title),
+            escape(&letter),
+            escape(&mark.title),
+        ));
+    }
+    html.push_str("</nav>");
+    html
+}
+
+/// The new tab page, with bookmark tiles where the mode keeps bookmarks.
+pub fn new_tab_url_with(mode: Mode, bookmarks: &[crate::bookmarks::Bookmark]) -> engine_api::Url {
+    let engine = crate::address::search_engine();
+    let search = NEW_TAB_HTML
+        .replace("https://www.google.com/search", engine.search_url())
+        .replace("Search Google", &format!("Search {}", engine.name()))
+        .replace("<!--tiles-->", &bookmark_tiles(bookmarks));
     let html = match mode {
-        Mode::Everyday => NEW_TAB_HTML.to_owned(),
-        Mode::Focus => NEW_TAB_HTML.replace(
+        Mode::Everyday => search,
+        Mode::Focus => search.replace(
             "<h1>Rust Browser</h1>",
             "<h1>Focus</h1><p>Distracting sites are blocked while the timer runs.</p>",
         ),
-        Mode::Private => NEW_TAB_HTML.replace(
+        Mode::Private => search.replace(
             "<h1>Rust Browser</h1>",
             "<h1>Private</h1><p>Nothing from Private mode is kept after you close it.</p>",
         ),
@@ -203,16 +267,23 @@ pub fn is_new_tab(url: &str) -> bool {
 }
 
 const NEW_TAB_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="rust-browser-new-tab"><title>New tab</title><style>
-:root{color-scheme:light dark;--bg:#f7f8fa;--fg:#1f2328;--box:#fff;--line:#d0d7de;--accent:#0b6bcb}
-@media (prefers-color-scheme:dark){:root{--bg:#1b1c20;--fg:#e6e7ea;--box:#26272c;--line:#3a3c43;--accent:#5aa2ff}}
-html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,"Segoe UI",sans-serif}
-main{display:flex;flex-direction:column;align-items:center;justify-content:center;height:80%}
-h1{font-weight:600;font-size:28px;margin:0 0 24px;letter-spacing:-.3px}
-form{width:min(560px,86%)}
-input{width:100%;box-sizing:border-box;padding:14px 20px;font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:24px;outline:none}
-input:focus{border-color:var(--accent)}
-p{opacity:.6;font-size:13px;margin-top:14px}
-</style></head><body><main><h1>Rust Browser</h1><form action="https://www.google.com/search" method="get"><input name="q" placeholder="Search Google" autocomplete="off"></form></main></body></html>"#;
+:root{color-scheme:light dark;--bg:#f6f7f9;--fg:#1f2328;--muted:#656d76;--box:#fff;--line:#d8dde3;--accent:#0b6bcb;--tile:#eef1f4}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1c20;--fg:#e6e7ea;--muted:#9aa0a8;--box:#26272c;--line:#3a3c43;--accent:#5aa2ff;--tile:#2b2d33}}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:16px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+main{display:flex;flex-direction:column;align-items:center;padding-top:18vh;min-height:70%}
+h1{font-weight:600;font-size:30px;margin:0 0 26px;letter-spacing:-.4px}
+form{width:min(600px,88%);position:relative}
+form svg{position:absolute;left:18px;top:50%;transform:translateY(-50%);width:18px;height:18px;fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round}
+input{width:100%;box-sizing:border-box;padding:15px 22px 15px 48px;font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:26px;outline:none;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 20%,transparent)}
+p{color:var(--muted);font-size:13px;margin:14px 0 0}
+nav{display:grid;grid-template-columns:repeat(4,96px);gap:14px;margin-top:38px}
+nav a{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 4px;border-radius:12px;color:inherit;text-decoration:none;font-size:12.5px}
+nav a:hover{background:var(--tile)}
+nav i{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:var(--tile);font-style:normal;font-weight:600;font-size:18px;color:var(--accent)}
+nav a:hover i{background:var(--box)}
+nav span{max-width:88px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+</style></head><body><main><h1>Rust Browser</h1><form action="https://www.google.com/search" method="get"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg><input name="q" placeholder="Search Google" autocomplete="off"></form><!--tiles--></main></body></html>"#;
 
 const BANK_TAB_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="rust-browser-new-tab"><title>Bank mode</title><style>
 :root{color-scheme:light dark;--bg:#f3f8f4;--fg:#1f2328;--box:#fff;--line:#cfe0d3;--accent:#1a7f37}
@@ -284,6 +355,7 @@ mod tests {
             open_modes: vec![Mode::Everyday, Mode::Bank],
             notice: None,
             focus_minutes: None,
+            bookmarked: None,
         };
         let script = state.script();
         assert!(script.starts_with("window.ui && window.ui.update({"));

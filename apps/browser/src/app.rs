@@ -286,6 +286,7 @@ struct Running {
     rules: Rc<Rules>,
     clipboard: ClipboardGuard,
     bank_gate: BankGate,
+    bookmarks: crate::bookmarks::Bookmarks,
     // Field order matters: tabs share the interface's browser process, and both drop
     // before the window they draw into.
     /// The mode showing.
@@ -487,7 +488,17 @@ impl Running {
     fn open_new_tab(&mut self, url: Option<Url>) {
         let (url, focus) = match url {
             Some(url) => (url, Focus::Page),
-            None => (ui::new_tab_url_for(self.space.mode), Focus::EmptyAddress),
+            None => {
+                let marks = if keeps_bookmarks(self.space.mode) {
+                    self.bookmarks.items()
+                } else {
+                    &[]
+                };
+                (
+                    ui::new_tab_url_with(self.space.mode, marks),
+                    Focus::EmptyAddress,
+                )
+            }
         };
         self.set_fullscreen(false);
         match self.space.system.open_tab(&url) {
@@ -854,6 +865,25 @@ impl Running {
             C::DismissNotice => self.notice = None,
             C::EndFocus => self.rules.end_focus(),
             C::StartFocus => self.rules.start_focus(),
+            C::ToggleBookmark => {
+                if let Some(tab) = active
+                    && keeps_bookmarks(self.space.mode)
+                {
+                    let info = if tab.asleep {
+                        self.space
+                            .asleep
+                            .get(&tab.id)
+                            .map(|asleep| (asleep.url.to_string(), asleep.title.clone()))
+                    } else {
+                        self.space.system.tab_info(tab.engine_tab).map(|info| {
+                            (info.url.unwrap_or_default(), info.title.unwrap_or_default())
+                        })
+                    };
+                    if let Some((url, title)) = info {
+                        self.bookmarks.toggle(&url, &title);
+                    }
+                }
+            }
         }
         true
     }
@@ -933,6 +963,9 @@ impl Running {
                 *mode == self.space.mode || self.parked.iter().any(|space| space.mode == *mode)
             })
             .collect();
+        let bookmarked = (keeps_bookmarks(self.space.mode)
+            && crate::bookmarks::can_bookmark(&address))
+        .then(|| self.bookmarks.contains(&address));
         let state = ui::State {
             tabs: views,
             address,
@@ -944,6 +977,7 @@ impl Running {
             mode: self.space.mode,
             open_modes,
             notice: self.notice.clone(),
+            bookmarked,
             focus_minutes: (self.space.mode == Mode::Focus)
                 .then(|| self.rules.focus_minutes_left())
                 .flatten(),
@@ -985,6 +1019,11 @@ impl Drop for Running {
         // Nothing copied in Bank mode outlives the browser.
         self.clipboard.clear_now();
     }
+}
+
+/// Bank and Private keep nothing, bookmarks included.
+fn keeps_bookmarks(mode: Mode) -> bool {
+    matches!(mode, Mode::Everyday | Mode::Focus)
 }
 
 fn is_loading(load: Option<LoadState>) -> bool {
@@ -1142,6 +1181,7 @@ impl App {
             filter,
             clipboard: ClipboardGuard::new(rules.clipboard_lifetime),
             bank_gate: BankGate::new(rules.bank_lock),
+            bookmarks: crate::bookmarks::Bookmarks::load(),
             rules,
             space: everyday,
             parked: Vec::new(),
