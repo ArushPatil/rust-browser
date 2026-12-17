@@ -594,7 +594,9 @@ impl SelfTest {
             4 if self.after(3) => {
                 let url = Self::active_url(r);
                 let page_with_tiles = ui::new_tab_url_with(Mode::Everyday, r.bookmarks.items());
-                let shows = ui::is_new_tab(&url) && page_with_tiles.as_str().contains("127.0.0.1");
+                // WebView2 may not report a data: address at all; an empty one is the new tab.
+                let on_new_tab = url.is_empty() || ui::is_new_tab(&url);
+                let shows = on_new_tab && page_with_tiles.as_str().contains("127.0.0.1");
                 if !shows {
                     log::warn!(
                         "bookmark check: the active tab shows {} ({} characters)",

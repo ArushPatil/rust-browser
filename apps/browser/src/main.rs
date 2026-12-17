@@ -32,11 +32,15 @@ fn main() -> Result<()> {
     if first.as_deref() == Some("--verify-log") {
         return verify_log(std::env::args().nth(2));
     }
-    let start = first.map(|text| address::parse(&text));
+    let timing = first.as_deref() == Some("--startup-time");
+    let start = first.filter(|_| !timing).map(|text| address::parse(&text));
     log::info!("Rust Browser {} starting", env!("CARGO_PKG_VERSION"));
 
     let event_loop = EventLoop::<app::UserEvent>::with_user_event().build()?;
     let mut app = app::App::new(start, event_loop.create_proxy());
+    if timing {
+        app = app.exit_when_ready();
+    }
     event_loop.run_app(&mut app)?;
     let result = app.finish();
     if let Err(error) = &result {

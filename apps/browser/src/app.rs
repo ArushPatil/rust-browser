@@ -1088,6 +1088,10 @@ pub struct App {
     running: Option<Running>,
     error: Option<anyhow::Error>,
     selftest: Option<selftest::SelfTest>,
+    /// When the app was made, to time startup.
+    began: Instant,
+    /// `--startup-time`: quit once the first page has loaded, logging how long it took.
+    exit_when_ready: bool,
 }
 
 impl App {
@@ -1098,7 +1102,15 @@ impl App {
             running: None,
             error: None,
             selftest: None,
+            began: Instant::now(),
+            exit_when_ready: false,
         }
+    }
+
+    /// Quits as soon as the first page has loaded (for timing startup).
+    pub fn exit_when_ready(mut self) -> Self {
+        self.exit_when_ready = true;
+        self
     }
 
     /// Runs the self-test once the window is up.
@@ -1281,6 +1293,26 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        if self.exit_when_ready {
+            let loaded = running
+                .space
+                .tabs
+                .active()
+                .and_then(|tab| running.space.system.tab_info(tab.engine_tab))
+                .is_some_and(|info| info.load == Some(LoadState::Complete));
+            if loaded {
+                log::info!(
+                    "startup: first page shown in {} ms",
+                    self.began.elapsed().as_millis()
+                );
+                event_loop.exit();
+                return;
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(50),
+            ));
+            return;
+        }
         let testing = if let Some(test) = self.selftest.as_mut() {
             if test.drive(running) {
                 event_loop.exit();
