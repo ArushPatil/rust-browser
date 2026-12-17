@@ -39,6 +39,19 @@ Not verified yet:
    - Side by side: flicker, blank frames, z-order with F1 (swap) and F2 (overlap).
 2. Decide step 2's UI approach from what step 1 showed.
 
+## Windows results (laptop, release build, one run each)
+
+Memory test, `--release`, default `--settle` (10 s). Files in `spike-results/`.
+
+| engine | one_tab | all_tabs (10) | after_close_settled | returned_fraction |
+|---|---|---|---|---|
+| servo | 184.1 MiB | 880.6 MiB | 619.8 MiB | 0.37 |
+| system (WebView2) | 224.6 MiB | 1075.2 MiB | 347.0 MiB | 0.86 |
+
+- Servo kept about 260 MiB of the roughly 700 MiB the extra tabs used. WebView2 gave back about 86% of its extra memory.
+- Single runs. Servo's log only shows one page URL, so check that the servo run really opened 10 tabs before quoting it. Rerun with `--settle 30` to see whether the Servo figure falls.
+- Sites test and side-by-side checks (F1/F2): not run yet.
+
 ## Open problems and things to watch
 
 - Servo child window positioning uses winit `set_outer_position` on a child window. On
