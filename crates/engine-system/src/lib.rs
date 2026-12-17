@@ -13,6 +13,8 @@
 #[cfg(any(windows, target_os = "macos"))]
 mod chrome;
 #[cfg(any(windows, target_os = "macos"))]
+mod hang;
+#[cfg(any(windows, target_os = "macos"))]
 mod imp;
 mod keys;
 mod profile;
@@ -23,6 +25,8 @@ mod win;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub use chrome::*;
+#[cfg(any(windows, target_os = "macos"))]
+pub use hang::{HANG_LIMIT, hangs_ended};
 #[cfg(any(windows, target_os = "macos"))]
 pub use imp::*;
 pub use profile::{PRIVACY_SCRIPT, Profile, Tracking, default_suspend_after};

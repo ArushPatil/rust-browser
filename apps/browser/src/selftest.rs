@@ -140,6 +140,7 @@ struct Numbers {
     memory_after_wake_mib: u64,
     low_memory_wake_ms_median: u128,
     low_memory_wake_ms_max: u128,
+    engine_hangs_ended: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -368,6 +369,10 @@ impl SelfTest {
     fn write_report(&mut self) {
         let passed = self.checks.iter().all(|check| check.ok != Some(false));
         PASSED.store(passed, Ordering::SeqCst);
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            self.numbers.engine_hangs_ended = engine_system::hangs_ended();
+        }
         let report = Report {
             passed,
             version: env!("CARGO_PKG_VERSION"),
