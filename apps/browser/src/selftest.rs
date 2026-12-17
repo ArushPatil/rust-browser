@@ -1341,6 +1341,13 @@ impl SelfTest {
                 self.stage = 3;
                 self.mark = Instant::now();
                 self.list_height = r.suggest_height;
+                self.text = match r.chrome_shape {
+                    Some(shape) => format!(
+                        "as a {}x{} px card over the page",
+                        shape.card.width, shape.card.height
+                    ),
+                    None => "as a full-width panel (no card outline)".to_owned(),
+                };
                 r.chrome
                     .run_script("document.getElementById('address').blur();");
                 r.focus_page();
@@ -1354,8 +1361,8 @@ impl SelfTest {
                         "without the search engine's suggestions (no answer)"
                     };
                     return Progress::Pass(format!(
-                        "visited pages fill in; the list opened {} px tall {google} and closed",
-                        self.list_height
+                        "visited pages fill in; the list opened {} px tall {}, {google}, and closed",
+                        self.list_height, self.text
                     ));
                 }
                 if self.after(5) {
@@ -1371,7 +1378,7 @@ impl SelfTest {
     /// interface how its glass moved: frames drawn, the longest gap between them, how far
     /// it stretched, and that its animation loop stopped once it settled.
     fn mode_glass(&mut self, r: &mut Running) -> Progress {
-        const PICK: &str = "document.querySelector('#modes button[data-mode=\"MODE\"]').dispatchEvent(new MouseEvent('click', { detail: 0, bubbles: true }));";
+        const PICK: &str = "window.ui.forceMotion(); document.querySelector('#modes button[data-mode=\"MODE\"]').dispatchEvent(new MouseEvent('click', { detail: 0, bubbles: true }));";
         const PROBE: &str = "window.ipc.postMessage(JSON.stringify({ cmd: 'probe', text: JSON.stringify(window.ui.probe()) }));";
         match self.stage {
             0 => {
@@ -1404,8 +1411,13 @@ impl SelfTest {
                 let (frames, worst, mean, stretch) =
                     (num("frames"), num("worst"), num("mean"), num("stretch"));
                 let rests = v["running"] == false && (num("x") - num("target")).abs() < 0.5;
+                let reduced = if v["reduced"] == true {
+                    " (Windows' animation effects are off here, so the test turned motion on)"
+                } else {
+                    ""
+                };
                 let summary = format!(
-                    "{frames} frames, {mean:.1} ms apart on average, longest gap {worst:.0} ms; stretched {:.0}% at speed; loop stopped once still: {rests}",
+                    "{frames} frames, {mean:.1} ms apart on average, longest gap {worst:.0} ms; stretched {:.0}% at speed; loop stopped once still: {rests}{reduced}",
                     stretch * 100.0
                 );
                 self.text = summary;

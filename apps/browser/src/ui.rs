@@ -72,6 +72,10 @@ pub enum Command {
     /// closes), so the interface view grows over the top of the page to show it.
     SuggestHeight {
         height: u32,
+        /// The list's card, `[x, y, width, height]` in logical pixels of the interface,
+        /// so the view can be cut to the toolbar plus the card.
+        #[serde(default)]
+        card: Option<[u32; 4]>,
     },
     /// The window buttons in the tab strip.
     WindowClose,

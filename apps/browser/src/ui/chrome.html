@@ -17,9 +17,9 @@
     --chrome-top: #f7f7f9;
     --chrome: #eeeef1;
     --separator: rgba(60, 60, 67, .16);
-    --hairline: rgba(0, 0, 0, .09);
+    --hairline: rgba(0, 0, 0, .09); --card-rim: rgba(0, 0, 0, .14);
     --label: #1d1d1f;
-    --label-2: rgba(60, 60, 67, .62);
+    --label-2: rgba(60, 60, 67, .74);
     --label-3: rgba(60, 60, 67, .36);
     --fill-1: rgba(120, 120, 128, .08);
     --fill-2: rgba(120, 120, 128, .14);
@@ -40,7 +40,7 @@
       --chrome-top: #2a2a2e;
       --chrome: #232326;
       --separator: rgba(84, 84, 88, .55);
-      --hairline: rgba(0, 0, 0, .55);
+      --hairline: rgba(0, 0, 0, .55); --card-rim: rgba(255, 255, 255, .12);
       --label: #f5f5f7;
       --label-2: rgba(235, 235, 245, .62);
       --label-3: rgba(235, 235, 245, .32);
@@ -54,7 +54,7 @@
       --specular: inset 0 .5px 0 rgba(255, 255, 255, .13);
       --rim: 0 0 0 .5px rgba(0, 0, 0, .5);
       --float: 0 1px 1.5px rgba(0, 0, 0, .4), 0 3px 10px rgba(0, 0, 0, .28);
-      --thumb: #5a5a5f;
+      --thumb: #48484d;
     }
   }
   /* Each mode tints the whole window, as a different place should feel different. */
@@ -67,7 +67,7 @@
   body[data-mode="private"] {
     color-scheme: dark;
     --chrome-top: #24252d; --chrome: #1c1d23;
-    --separator: rgba(84, 84, 88, .55); --hairline: rgba(0, 0, 0, .6);
+    --separator: rgba(84, 84, 88, .55); --hairline: rgba(0, 0, 0, .6); --card-rim: rgba(255, 255, 255, .12);
     --label: #f5f5f7; --label-2: rgba(235, 235, 245, .62); --label-3: rgba(235, 235, 245, .32);
     --fill-1: rgba(120, 120, 128, .16); --fill-2: rgba(120, 120, 128, .24); --fill-3: rgba(120, 120, 128, .32);
     --surface: #393a44; --field: rgba(255, 255, 255, .07);
@@ -75,7 +75,7 @@
     --specular: inset 0 .5px 0 rgba(255, 255, 255, .12);
     --rim: 0 0 0 .5px rgba(0, 0, 0, .5);
     --float: 0 1px 1.5px rgba(0, 0, 0, .45), 0 3px 10px rgba(0, 0, 0, .3);
-    --thumb: #55566a;
+    --thumb: #4a4b5c;
   }
 
   * { box-sizing: border-box; }
@@ -109,7 +109,7 @@
   /* ---------- Tab strip ---------- */
   #strip { height: 40px; display: flex; align-items: center; padding: 5px 8px 0; gap: 2px; }
   #tabs {
-    display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto;
+    position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto;
     overflow-x: auto; scrollbar-width: none; padding: 3px 2px;
   }
   #tabs::-webkit-scrollbar { display: none; }
@@ -146,15 +146,15 @@
   .tab .title.crashed { color: #e5484d; }
   /* Close sits at the left, shown on hover, as in Safari. */
   .tab .close {
-    position: absolute; left: 6px; top: 50%; margin-top: -9px;
-    width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center;
+    position: absolute; left: 5px; top: 50%; margin-top: -10px;
+    width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
     color: var(--label-2); opacity: 0;
   }
   .tab .close svg { width: 9px; height: 9px; stroke-width: 1.9; }
   .tab:hover .close, .tab:focus-within .close { opacity: 1; }
   .tab .close:hover { background: var(--fill-2); color: var(--label); }
   .tab .close:active { background: var(--fill-3); }
-  .tab.leaving { pointer-events: none; min-width: 0; padding: 0; overflow: hidden; }
+  .tab.leaving { pointer-events: none; position: absolute; z-index: 0; }
   /* Focus mode: same-site tabs share a colour along their bottom edge. */
   .tab[data-group]::before {
     content: ""; position: absolute; left: 30%; right: 30%; bottom: 2px; height: 2.5px;
@@ -179,10 +179,12 @@
   body.frameless #lights { display: flex; }
   body.frameless #strip { padding-left: 10px; }
   #lights button {
-    width: 12px; height: 12px; border-radius: 50%; display: grid; place-items: center;
+    width: 12px; height: 12px; border-radius: 50%; display: grid; position: relative; place-items: center;
     box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .16);
     background-image: linear-gradient(rgba(255, 255, 255, .16), rgba(255, 255, 255, 0));
   }
+  /* Apple's 12 px circles, with a 20 px hit area around each. */
+  #lights button::before { content: ""; position: absolute; inset: -4px; border-radius: 50%; }
   #lights button:focus-visible { box-shadow: 0 0 0 2.5px var(--ring); }
   #lights svg { width: 8px; height: 8px; stroke: rgba(0, 0, 0, .55); stroke-width: 1.7; opacity: 0; }
   #lights:hover svg, #lights:focus-within svg { opacity: 1; }
@@ -281,16 +283,16 @@
   #modes button:hover .off { color: var(--label); }
   #modes button[data-mode="everyday"] { --ink: var(--label); }
   #modes button[data-mode="focus"] { --ink: #8a46c8; }
-  #modes button[data-mode="bank"] { --ink: #1d8a3d; }
-  #modes button[data-mode="private"] { --ink: #6f6bf0; }
+  #modes button[data-mode="bank"] { --ink: #1a7a35; }
+  #modes button[data-mode="private"] { --ink: #5f5ae6; }
   @media (prefers-color-scheme: dark) {
-    #modes button[data-mode="focus"] { --ink: #c592f2; }
-    #modes button[data-mode="bank"] { --ink: #5ed47e; }
-    #modes button[data-mode="private"] { --ink: #a9a6ff; }
+    #modes button[data-mode="focus"] { --ink: #d6b2f8; }
+    #modes button[data-mode="bank"] { --ink: #86e6a0; }
+    #modes button[data-mode="private"] { --ink: #c2c0ff; }
   }
-  body[data-mode="private"] #modes button[data-mode="focus"] { --ink: #c592f2; }
-  body[data-mode="private"] #modes button[data-mode="bank"] { --ink: #5ed47e; }
-  body[data-mode="private"] #modes button[data-mode="private"] { --ink: #a9a6ff; }
+  body[data-mode="private"] #modes button[data-mode="focus"] { --ink: #d6b2f8; }
+  body[data-mode="private"] #modes button[data-mode="bank"] { --ink: #86e6a0; }
+  body[data-mode="private"] #modes button[data-mode="private"] { --ink: #c2c0ff; }
   #modes button.open:not(.current)::after {
     content: ""; position: absolute; top: 4px; right: 5px; width: 4px; height: 4px;
     border-radius: 50%; background: var(--label-2);
@@ -339,13 +341,20 @@
   body.inactive .icon:not(:disabled) { color: var(--label-3); }
 
   /* ---------- Suggestions under the address field ---------- */
-  #suggest { padding: 4px 0 10px; box-shadow: 0 .5px 0 var(--hairline); background: var(--chrome); }
+  /* The list is a card floating over the page, as in Safari. On Windows the interface
+     view is cut to the toolbar plus this card, so the page shows around it. */
+  #suggest { padding: 5px 0 0; }
+  #rows {
+    background: var(--surface); border-radius: 14px; padding: 5px;
+    box-shadow: inset 0 0 0 .5px var(--card-rim), var(--specular);
+    transform-origin: 50% 0;
+  }
   #suggest[hidden] { display: none; }
-  .head { height: 24px; display: flex; align-items: flex-end; padding: 0 12px 4px; color: var(--label-2);
+  .head { height: 24px; display: flex; align-items: flex-end; padding: 0 9px 4px; color: var(--label-2);
           font-size: 11px; font-weight: 600; letter-spacing: .01em; }
   .row {
-    height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 12px;
-    border-radius: 8px; white-space: nowrap; overflow: hidden; color: var(--label);
+    height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 9px;
+    border-radius: 9px; white-space: nowrap; overflow: hidden; color: var(--label);
   }
   @supports (corner-shape: squircle) { .row { corner-shape: squircle; border-radius: 14px; } }
   .row:hover { background: var(--fill-1); }
@@ -543,25 +552,47 @@
     return el;
   }
 
-  // A new tab grows into place; a closed one shrinks away, and its neighbours close up.
+  // Tab motion moves and fades only (no layout animation): a new tab rises into place,
+  // a closed one lifts out of the row and fades, and the others slide to where they now
+  // belong from where they were (measure, change, then play the difference).
   function enter(el) {
     animate(el, [
-      { maxWidth: "0px", minWidth: "0px", opacity: 0, transform: "scale(.88)" },
-      { maxWidth: "216px", minWidth: "52px", opacity: 1, transform: "none" },
+      { opacity: 0, transform: "scale(.86)" },
+      { opacity: 1, transform: "none" },
     ]);
   }
   function leave(el) {
+    // Measured before anything changed, so several closing at once keep their places.
+    const box = el._box || el.getBoundingClientRect(), row = tabsEl.getBoundingClientRect();
     el.classList.add("leaving");
     delete el.dataset.id;
-    const width = el.getBoundingClientRect().width;
-    const motion = animate(el, [
-      { maxWidth: width + "px", width: width + "px", marginRight: "0px", opacity: 1, transform: "none" },
-      { maxWidth: "0px", width: "0px", marginRight: "-4px", opacity: 0, transform: "scale(.88)" },
-    ]);
-    el.style.maxWidth = "0px";
-    el.style.marginRight = "-4px";
+    el.style.left = box.left - row.left + tabsEl.scrollLeft + "px";
+    el.style.top = box.top - row.top + "px";
+    el.style.width = box.width + "px";
     el.style.opacity = "0";
+    const motion = animate(el, [
+      { opacity: 1, transform: "none" },
+      { opacity: 0, transform: "scale(.86)" },
+    ]);
     motion.finished.then(() => el.remove(), () => el.remove());
+  }
+  function positions() {
+    const at = new Map();
+    for (const el of [...tabsEl.children, $("new")]) {
+      if (el.classList.contains("leaving")) continue;
+      el._box = el.getBoundingClientRect();
+      at.set(el, el._box.left);
+    }
+    return at;
+  }
+  function slide(before, entered) {
+    for (const [el, left] of before) {
+      if (entered.has(el) || !el.isConnected || el.classList.contains("leaving")) continue;
+      const dx = left - el.getBoundingClientRect().left;
+      if (Math.abs(dx) > 0.5) {
+        animate(el, [{ transform: `translateX(${dx}px)` }, { transform: "none" }]);
+      }
+    }
   }
 
   function renderTabs() {
@@ -569,6 +600,9 @@
     const live = () => [...tabsEl.children].filter((el) => !el.classList.contains("leaving"));
     const existing = new Map(live().map((el) => [el.dataset.id, el]));
     const wanted = new Set();
+    const moving = drawn && !reduced.matches;
+    const before = moving ? positions() : null;
+    const entered = new Set();
     state.tabs.forEach((tab, index) => {
       const key = String(tab.id);
       wanted.add(key);
@@ -589,13 +623,14 @@
       el.setAttribute("aria-selected", tab.active ? "true" : "false");
       const here = live()[index];
       if (here !== el) tabsEl.insertBefore(el, here || null);
-      if (added && drawn) enter(el);
+      if (added && drawn) { enter(el); entered.add(el); }
     });
     for (const [key, el] of existing) {
       if (wanted.has(key)) continue;
-      if (drawn && !reduced.matches) leave(el);
+      if (moving) leave(el);
       else el.remove();
     }
+    if (before) slide(before, entered);
     // Long titles fade out at the end instead of being cut.
     for (const el of live()) {
       const title = el._title;
@@ -612,6 +647,8 @@
     x: 0, v: 0, target: 0, scale: 1, sv: 0, scaleTarget: 1,
     width: 0, lefts: [], raf: 0, last: 0, placed: false,
     drag: null, pending: null, pendingAt: 0, pendingTimer: 0,
+    // The self-test turns the spring on even where Windows' animation effects are off.
+    forced: false,
     // Measurements for the self-test: gaps between frames and the largest stretch.
     gaps: [], stretch: 0,
   };
@@ -669,7 +706,7 @@
     seg.raf = resting && !seg.drag ? 0 : requestAnimationFrame(frame);
   }
   function kick() {
-    if (reduced.matches) {
+    if (reduced.matches && !seg.forced) {
       seg.x = seg.target; seg.v = 0; seg.scale = 1; seg.sv = 0;
       paint();
       return;
@@ -887,7 +924,7 @@
   // ---------- Suggestions as you type ----------
   // `typed` is what was typed, without the part filled in after it.
   const rowsEl = $("rows"), suggestEl = $("suggest");
-  let typed = "", rows = [], sel = -1, deleting = false, sentHeight = 0;
+  let typed = "", rows = [], sel = -1, deleting = false;
   const icons = {
     search: '<svg width="16" height="16" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg>',
     go: '<svg width="16" height="16" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.2 2.2 12.8 0 15M10 2.5c-2.2 2.2-2.2 12.8 0 15"/></svg>',
@@ -895,11 +932,20 @@
     bookmark: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>',
   };
   const heads = { bookmark: "Bookmarks", history: "History", search: "Search Suggestions" };
+  // Where an element sits on the page by layout alone (an animation's transform aside).
+  function placeOf(el) {
+    let x = 0, y = 0;
+    for (let at = el; at; at = at.offsetParent) { x += at.offsetLeft; y += at.offsetTop; }
+    return [x, y, el.offsetWidth, el.offsetHeight].map((v) => Math.max(0, Math.round(v)));
+  }
+  let sentCard = "";
   function sendHeight() {
-    const height = suggestEl.hidden ? 0 : Math.ceil(suggestEl.getBoundingClientRect().height);
-    if (height !== sentHeight) {
-      sentHeight = height;
-      send({ cmd: "suggest_height", height });
+    const height = suggestEl.hidden ? 0 : Math.ceil(suggestEl.offsetHeight);
+    const card = height ? placeOf(rowsEl) : null;
+    const key = height + " " + card;
+    if (key !== sentCard) {
+      sentCard = key;
+      send({ cmd: "suggest_height", height, card });
     }
   }
   function renderSuggest() {
@@ -907,8 +953,8 @@
     rowsEl.textContent = "";
     suggestEl.hidden = !editing || rows.length === 0;
     if (!suggestEl.hidden) {
-      rowsEl.style.marginLeft = (field.offsetLeft - 4) + "px";
-      rowsEl.style.width = (field.offsetWidth + 8) + "px";
+      rowsEl.style.marginLeft = (field.offsetLeft - 6) + "px";
+      rowsEl.style.width = (field.offsetWidth + 12) + "px";
       const lower = typed.trim().toLowerCase();
       let lastHead = null;
       rows.forEach((row, index) => {
@@ -947,7 +993,7 @@
         el.addEventListener("click", () => go(row.text));
         rowsEl.append(el);
       });
-      if (wasHidden) animate(rowsEl, [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }]);
+      if (wasHidden) animate(rowsEl, [{ opacity: 0, transform: "scale(.97)" }, { opacity: 1, transform: "none" }]);
     }
     sendHeight();
   }
@@ -992,10 +1038,12 @@
       renderSuggest();
     },
     // For the self-test: how the mode switch's glass last moved, and whether it rests.
+    forceMotion() { seg.forced = true; },
     probe() {
       const gaps = seg.gaps.slice(1);
       return {
         mode: state && state.mode, x: seg.x, target: seg.target, running: !!seg.raf,
+        reduced: reduced.matches,
         frames: gaps.length, stretch: seg.stretch,
         worst: gaps.length ? Math.max(...gaps) : 0,
         mean: gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : 0,

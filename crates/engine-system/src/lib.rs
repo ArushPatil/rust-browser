@@ -33,5 +33,15 @@ pub use profile::{PRIVACY_SCRIPT, Profile, Tracking, default_suspend_after};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use stub::*;
 
+/// The interface view's outline while the suggestion list shows: the toolbar band
+/// across the whole width, and the list's card below it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    pub width: u32,
+    pub bar: u32,
+    pub card: engine_api::Bounds,
+    pub radius: u32,
+}
+
 /// True where this crate provides a working [`SystemEngine`].
 pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));

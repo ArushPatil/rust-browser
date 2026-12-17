@@ -73,6 +73,23 @@ number) runs the normal browser under a cap of your choosing.
   tabs, leave them 20 minutes until they fade (asleep), then click
   through them: each should show its page again within about a second.
 
+## The interface (please try by hand)
+
+- **One bar**: there should be a single top bar with the red, yellow and green circles
+  at its left. Drag the empty part of the tab strip to move the window, double-click it
+  to maximize, drag the window's edges to resize.
+- **Mode switch**: click Focus, Bank and Private; the glass pill should slide and settle
+  with a small stretch, never jump. Press and drag the pill, and throw it; arrow keys
+  move it too. Bank asks for Windows Hello first; if you cancel, the pill slides back.
+- **Tabs**: Ctrl+T should grow a tab in, Ctrl+W collapse it. Hover a tab for its close
+  button.
+- **Address field**: idle, it shows just the site name and a lock. Click it to see the
+  full address. Type a few letters: bookmarks, history and Google suggestions appear,
+  and the rest of a site you've visited fills in grey (Tab or the right arrow accepts).
+- **YouTube**: play a few videos; ads should not play and ad boxes should be gone.
+- **Smoothness**: with Windows' "Animation effects" turned off (Settings, Accessibility,
+  Visual effects), motion should become a quick fade.
+
 ## Shortcuts
 
 Ctrl+T new tab, Ctrl+W close tab, Ctrl+D bookmark, Ctrl+L address bar, Ctrl+Tab next tab, Ctrl+1 to 9 a

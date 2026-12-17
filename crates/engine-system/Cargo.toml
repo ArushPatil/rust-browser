@@ -22,7 +22,7 @@ wry.workspace = true
 # Same versions wry uses, so nothing is built twice.
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { workspace = true, features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
+windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

@@ -4,6 +4,35 @@ Last updated: 2026-12-17 (UTC), round 6 on branch `browser-ui`: hardening, low m
 crash recovery, Firefox-style privacy, Google search. The browser runs only on the system
 webview (Edge's WebView2 on Windows, WebKit on macOS).
 
+## Oxide round (2026-12-18): Apple-style interface, YouTube ads, suggestions
+
+Done:
+- Name Oxide, copper-oxide blue icon (`res/oxide-1024.png`, `res/icon.ico`).
+- One bar at the top: the Windows title bar is gone (`merge_title_bar` subclass); the
+  tab strip has Apple's three window buttons, drags the window, double-click maximizes,
+  edges resize.
+- Interface (`apps/browser/src/ui/chrome.html`), modelled on Safari and Apple's Liquid
+  Glass guidance: Safari-style centred tabs with hover close, the address field shows
+  only the site name with a lock (or "Not Secure") until clicked, a loading sheen along
+  its bottom edge, chevron back/forward. The mode switch is a glass capsule whose thumb
+  is moved by a spring (stretches with speed, can be dragged and thrown, arrow keys
+  work). Tabs grow in and collapse out. All motion is transform and opacity only,
+  driven by sampled springs (`linear()` easings), and the animation loop stops when
+  still. Reduced motion, reduced transparency and high contrast are honoured.
+- Internal pages (new tab, stopped site, Bank) got the same glass highlight and a spring
+  entrance; more room under the mode description.
+- YouTube: ad data removed from the player responses and ad boxes hidden
+  (`apps/browser/src/youtube.js`). Can't be checked against real ads in CI.
+- Address suggestions: bookmarks, history (`history.json` in the data folder) and
+  Google's suggestions, with inline completion. `RUST_BROWSER_SUGGEST=0` turns off the
+  Google requests.
+- Memory: hidden tabs suspend after 30 s and sleep after 20 min (10 s and 10 min under
+  6.5 GB); the interface drops to low memory while the window is covered.
+- Self-test: new steps for suggestions, YouTube and the mode switch's glass (frame gaps,
+  stretch, loop stopping); the memory-hog step also counts the page's own tab stopping.
+- Arush's measurement, same 3 tabs: Chrome 37 processes 1,739 MB; Brave 21, 1,019 MB;
+  this browser 25, 605.5 MB.
+
 ## Round 6 (2026-12-17): make it robust, test everything, hand over a build
 
 Done:
@@ -44,11 +73,8 @@ Done:
   can't sleep and comes back as a new tab after an engine restart. It sits on the new tab
   page in that test, so nothing is lost there, but the cause isn't found.
 
-- Name and icon: the browser is Oxide (window title, exe details, Oxide.exe, the
-  Oxide-windows download, `%LOCALAPPDATA%\Oxide`; an old RustBrowser folder is moved
-  over on first start). Icon: `apps/browser/res/icon.ico`, 1024 px master
-  `res/oxide-1024.png` (copper-oxide blue rounded square, white O with an orbiting dot).
-  Checked on run 50140030629: all 31 checks pass, icon in taskbar and title bar.
+- Name and icon: see the Oxide round above (`%LOCALAPPDATA%\Oxide`; an old
+  RustBrowser folder is moved over on first start).
 
 Measured on the GitHub Windows runner (run 50129137758, b8d9745; all 31 checks pass):
 - Startup: ready in 0.9 s warm; 7.5 s on a fresh VM's first WebView2 start.

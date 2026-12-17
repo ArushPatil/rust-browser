@@ -148,6 +148,49 @@ impl ChromeView {
         }
     }
 
+    /// Cuts the view down to the toolbar plus one rounded card hanging below it (the
+    /// suggestion list), so the page stays visible around the card, as Safari's list
+    /// floats over the page. `None` gives the whole rectangle back. Physical pixels,
+    /// relative to the view.
+    pub fn set_shape(&self, shape: Option<crate::Shape>) {
+        #[cfg(windows)]
+        {
+            use windows::Win32::Graphics::Gdi::{
+                CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, HRGN, RGN_OR,
+                SetWindowRgn,
+            };
+            use wry::WebViewExtWindows;
+            let hwnd = self.webview.hwnd();
+            // SAFETY: plain GDI region calls on the view's own window. On success the
+            // system owns the region passed to SetWindowRgn; the card region is freed.
+            unsafe {
+                let region = match shape {
+                    None => HRGN::default(),
+                    Some(shape) => {
+                        let bar = CreateRectRgn(0, 0, shape.width as i32, shape.bar as i32);
+                        let card = shape.card;
+                        let round = CreateRoundRectRgn(
+                            card.x,
+                            card.y,
+                            card.x + card.width as i32 + 1,
+                            card.y + card.height as i32 + 1,
+                            shape.radius as i32 * 2,
+                            shape.radius as i32 * 2,
+                        );
+                        CombineRgn(Some(bar), Some(bar), Some(round), RGN_OR);
+                        let _ = DeleteObject(round.into());
+                        bar
+                    }
+                };
+                if SetWindowRgn(hwnd, Some(region), true) == 0 && !region.is_invalid() {
+                    let _ = DeleteObject(region.into());
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = shape;
+    }
+
     /// Runs `script` in the interface page.
     pub fn run_script(&self, script: &str) {
         if let Err(error) = self.webview.evaluate_script(script) {

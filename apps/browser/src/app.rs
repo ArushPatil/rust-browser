@@ -525,6 +525,10 @@ struct Running {
     suggest_query: String,
     /// Height of the suggestion list in logical pixels, 0 when closed.
     suggest_height: u32,
+    /// The suggestion list's card in the interface, `[x, y, width, height]` logical.
+    suggest_card: Option<[u32; 4]>,
+    /// The outline last given to the interface view (`None`: its whole rectangle).
+    chrome_shape: Option<engine_system::Shape>,
     /// How many times the search engine sent suggestions (for the self-test).
     remote_answers: usize,
     /// The interface's last answer to a self-test measurement.
@@ -607,6 +611,27 @@ impl Running {
             width: size.width,
             height: (self.chrome_height() + list).min(size.height),
         });
+        // While the list shows, only the toolbar and the list's card cover the page.
+        let scale = self.main.scale_factor();
+        let px = |v: u32| (f64::from(v) * scale).round() as u32;
+        let shape =
+            self.suggest_card
+                .filter(|_| list > 0)
+                .map(|[x, y, w, h]| engine_system::Shape {
+                    width: size.width,
+                    bar: self.chrome_height(),
+                    card: Bounds {
+                        x: px(x) as i32,
+                        y: px(y) as i32,
+                        width: px(w),
+                        height: px(h),
+                    },
+                    radius: px(14),
+                });
+        if shape != self.chrome_shape {
+            self.chrome_shape = shape;
+            self.chrome.set_shape(shape);
+        }
         if list > 0 {
             self.chrome.raise();
         }
@@ -863,6 +888,9 @@ impl Running {
         }
         // The old interface goes after the tabs that shared its browser process.
         self.chrome = chrome;
+        self.chrome_shape = None;
+        self.suggest_height = 0;
+        self.suggest_card = None;
         self.engine_restarts += 1;
         self.after_restart("Edge's engine stopped, so the browser started it again.");
     }
@@ -1541,10 +1569,11 @@ impl Running {
                 }
             }
             C::Probe { text } => self.probe = Some(text.chars().take(2000).collect()),
-            C::SuggestHeight { height } => {
+            C::SuggestHeight { height, card } => {
                 let height = height.min(560);
-                if height != self.suggest_height {
+                if height != self.suggest_height || card != self.suggest_card {
                     self.suggest_height = height;
+                    self.suggest_card = card;
                     self.relayout();
                 }
             }
@@ -2021,6 +2050,8 @@ impl App {
             remote: None,
             suggest_query: String::new(),
             suggest_height: 0,
+            suggest_card: None,
+            chrome_shape: None,
             remote_answers: 0,
             probe: None,
             frameless,
