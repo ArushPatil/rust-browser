@@ -768,10 +768,13 @@ mod tests {
             assert_eq!(setup.profile.in_private, mode.sealed());
             if let Some(wipe) = &setup.wipe {
                 // Don't let the test's drop delete anything real.
-                assert!(
-                    wipe.0
-                        .ends_with(format!("{}-{}", mode.label(), std::process::id()))
-                );
+                let name = wipe
+                    .path()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                assert!(name.starts_with(&format!("{}-{}-", mode.label(), std::process::id())));
             }
             std::mem::forget(setup.wipe);
         }
