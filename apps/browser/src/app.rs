@@ -407,6 +407,19 @@ impl Running {
                         _ => None,
                     };
                     let web = url.starts_with("https://") || url.starts_with("http://");
+                    // A tab with nothing on it yet would sit blank: show why instead.
+                    let current = self
+                        .space
+                        .system
+                        .tab_info(tab)
+                        .and_then(|info| info.url)
+                        .unwrap_or_default();
+                    if current.is_empty() || current == "about:blank" || ui::is_new_tab(&current) {
+                        let page = ui::stopped_page_url(&reason, action.is_some() && web);
+                        if let Err(error) = self.space.system.navigate(tab, &page) {
+                            log::warn!("showing why a page was stopped: {error}");
+                        }
+                    }
                     self.notice = Some(ui::Notice {
                         text: reason,
                         url: web.then_some(url),
@@ -1115,9 +1128,18 @@ impl App {
     }
 
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        let began = Instant::now();
+        // 1280 by 860, or maximized on a screen too small for that (a 1366 by 768 laptop),
+        // so the toolbar's right end is never off screen.
+        let small_screen = event_loop.primary_monitor().is_some_and(|monitor| {
+            let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
+            size.width < 1400.0 || size.height < 960.0
+        });
         let attributes = Window::default_attributes()
             .with_title(APP_NAME)
-            .with_inner_size(LogicalSize::new(1280.0, 860.0));
+            .with_inner_size(LogicalSize::new(1280.0, 860.0))
+            .with_min_inner_size(LogicalSize::new(560.0, 360.0))
+            .with_maximized(small_screen);
         // The icon built into the exe (see build.rs); a build without it has none.
         #[cfg(windows)]
         let attributes = {
@@ -1161,6 +1183,10 @@ impl App {
             )
         }
         .map_err(|e| anyhow!("starting the interface: {e}"))?;
+        log::info!(
+            "startup: window and interface in {} ms",
+            began.elapsed().as_millis()
+        );
 
         modes::wipe_leftovers();
         let rules = Rules::load();
@@ -1202,8 +1228,16 @@ impl App {
             occluded: false,
             fullscreen: false,
         };
+        log::info!(
+            "startup: Everyday ready in {} ms",
+            began.elapsed().as_millis()
+        );
         running.relayout();
         running.open_new_tab(self.start.take());
+        log::info!(
+            "startup: first tab opened in {} ms",
+            began.elapsed().as_millis()
+        );
         running.sync_interface();
         self.running = Some(running);
         Ok(())

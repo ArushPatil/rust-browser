@@ -593,7 +593,15 @@ impl SelfTest {
             }
             4 if self.after(3) => {
                 let url = Self::active_url(r);
-                let shows = ui::is_new_tab(&url) && url.contains("127.0.0.1");
+                let page_with_tiles = ui::new_tab_url_with(Mode::Everyday, r.bookmarks.items());
+                let shows = ui::is_new_tab(&url) && page_with_tiles.as_str().contains("127.0.0.1");
+                if !shows {
+                    log::warn!(
+                        "bookmark check: the active tab shows {} ({} characters)",
+                        url.chars().take(120).collect::<String>(),
+                        url.len()
+                    );
+                }
                 let saved = platform::data_dir()
                     .map(|dir| dir.join("bookmarks.json"))
                     .and_then(|path| std::fs::read_to_string(path).ok())

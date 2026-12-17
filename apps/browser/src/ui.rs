@@ -249,6 +249,24 @@ pub fn new_tab_url_with(mode: Mode, bookmarks: &[crate::bookmarks::Bookmark]) ->
         ),
         Mode::Bank => BANK_TAB_HTML.to_owned(),
     };
+    data_url(&html)
+}
+
+/// A page saying why the browser stopped a site, for a tab that had nothing else to show.
+pub fn stopped_page_url(reason: &str, has_action: bool) -> engine_api::Url {
+    let hint = if has_action {
+        "<p class=hint>The button beside the address bar lets you go on if you're sure.</p>"
+    } else {
+        ""
+    };
+    let html = STOPPED_HTML
+        .replace("{reason}", &escape(reason))
+        .replace("{hint}", hint);
+    data_url(&html)
+}
+
+/// Percent-encodes a page into a `data:` URL.
+fn data_url(html: &str) -> engine_api::Url {
     let mut url = String::from("data:text/html;charset=utf-8,");
     for byte in html.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
@@ -258,8 +276,19 @@ pub fn new_tab_url_with(mode: Mode, bookmarks: &[crate::bookmarks::Bookmark]) ->
         }
     }
     // A data: URL is always valid once encoded like this.
-    engine_api::Url::parse(&url).expect("new tab page URL")
+    engine_api::Url::parse(&url).expect("internal page URL")
 }
+
+const STOPPED_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="rust-browser-new-tab"><title>Page stopped</title><style>
+:root{color-scheme:light dark;--bg:#f6f7f9;--fg:#1f2328;--muted:#656d76;--warn:#b35900}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1c20;--fg:#e6e7ea;--muted:#9aa0a8;--warn:#f0a050}}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:16px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+main{max-width:560px;margin:0 auto;padding:20vh 24px 0}
+svg{width:44px;height:44px;fill:none;stroke:var(--warn);stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+h1{font-size:24px;font-weight:600;margin:18px 0 10px}
+p{line-height:1.55;margin:0 0 10px}
+.hint{color:var(--muted);font-size:14px}
+</style></head><body><main><svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19z"/><path d="M12 10v4.5M12 17.5v.01"/></svg><h1>Rust Browser stopped this page</h1><p>{reason}</p>{hint}</main></body></html>"#;
 
 /// True for the new tab page, whose address the address bar leaves empty.
 pub fn is_new_tab(url: &str) -> bool {
@@ -330,6 +359,9 @@ mod tests {
         for mode in Mode::ALL {
             assert!(is_new_tab(new_tab_url_for(mode).as_str()));
         }
+        let stopped = stopped_page_url("<b>fake</b> site", true);
+        assert!(is_new_tab(stopped.as_str()));
+        assert!(!stopped.as_str().contains("<b>"));
     }
 
     #[test]
