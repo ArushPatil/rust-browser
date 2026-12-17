@@ -173,6 +173,8 @@ pub struct SelfTest {
     base: String,
     /// How tall the suggestion list opened, in logical pixels.
     list_height: u32,
+    /// Per-step scratch text.
+    text: String,
     began: Instant,
     step: usize,
     step_began: Instant,
@@ -230,6 +232,7 @@ impl SelfTest {
             data_dir,
             base: format!("http://127.0.0.1:{port}"),
             list_height: 0,
+            text: String::new(),
             began,
             step: 0,
             step_began: Instant::now(),
@@ -307,6 +310,10 @@ impl SelfTest {
                 Self::privacy,
             ),
             ("the address bar suggests as you type", Self::suggestions),
+            (
+                "the mode switch's glass slides, then rests",
+                Self::mode_glass,
+            ),
             ("YouTube's ads are taken out", Self::youtube),
             ("Focus blocks distracting sites", Self::focus),
             ("Bank opens sealed and refuses other sites", Self::bank),
@@ -1360,6 +1367,69 @@ impl SelfTest {
         }
     }
 
+    /// Picks Focus on the mode switch the way a keyboard does, then reads back from the
+    /// interface how its glass moved: frames drawn, the longest gap between them, how far
+    /// it stretched, and that its animation loop stopped once it settled.
+    fn mode_glass(&mut self, r: &mut Running) -> Progress {
+        const PICK: &str = "document.querySelector('#modes button[data-mode=\"MODE\"]').dispatchEvent(new MouseEvent('click', { detail: 0, bubbles: true }));";
+        const PROBE: &str = "window.ipc.postMessage(JSON.stringify({ cmd: 'probe', text: JSON.stringify(window.ui.probe()) }));";
+        match self.stage {
+            0 => {
+                r.probe = None;
+                r.chrome.run_script(&PICK.replace("MODE", "focus"));
+                self.stage = 1;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 if r.space.mode == Mode::Focus && self.after(2) => {
+                r.chrome.run_script(PROBE);
+                self.stage = 2;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 if self.after(10) => {
+                Progress::Fail("picking Focus on the mode switch didn't switch to Focus".into())
+            }
+            2 => {
+                let Some(text) = r.probe.take() else {
+                    return if self.after(5) {
+                        Progress::Fail("the interface didn't answer the measurement".into())
+                    } else {
+                        Progress::Wait
+                    };
+                };
+                self.screenshot("8-focus-mode");
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                let num = |k: &str| v[k].as_f64().unwrap_or(-1.0);
+                let (frames, worst, mean, stretch) =
+                    (num("frames"), num("worst"), num("mean"), num("stretch"));
+                let rests = v["running"] == false && (num("x") - num("target")).abs() < 0.5;
+                let summary = format!(
+                    "{frames} frames, {mean:.1} ms apart on average, longest gap {worst:.0} ms; stretched {:.0}% at speed; loop stopped once still: {rests}",
+                    stretch * 100.0
+                );
+                self.text = summary;
+                self.stage = 3;
+                self.mark = Instant::now();
+                r.chrome.run_script(&PICK.replace("MODE", "everyday"));
+                if v["mode"] != "focus" || !rests || frames < 5.0 || stretch < 0.01 {
+                    self.stage = 4;
+                }
+                Progress::Wait
+            }
+            3 | 4 if r.space.mode == Mode::Everyday => {
+                let summary = std::mem::take(&mut self.text);
+                if self.stage == 4 {
+                    Progress::Fail(summary)
+                } else {
+                    Progress::Pass(summary)
+                }
+            }
+            3 | 4 if self.after(10) => Progress::Fail("couldn't get back to Everyday".into()),
+            _ => Progress::Wait,
+        }
+    }
+
     /// Opens YouTube and checks the ad remover runs there: the player's ad data is taken out
     /// of what the page reads, and the ad boxes are hidden.
     fn youtube(&mut self, r: &mut Running) -> Progress {
@@ -1650,7 +1720,20 @@ impl SelfTest {
             1 => {
                 self.memory();
                 let (crashes, restarts, _) = self.saved;
-                if r.page_crashes > crashes || r.engine_restarts > restarts {
+                // The page counts as stopped once its process gave out, whether the
+                // browser counted it as a crash, marked the tab crashed or put it to sleep.
+                let hog = self
+                    .ids
+                    .first()
+                    .and_then(|&id| r.space.tabs.get(id).copied());
+                let hog_stopped = hog.is_none_or(|tab| {
+                    tab.asleep
+                        || r.space
+                            .system
+                            .tab_info(tab.engine_tab)
+                            .is_none_or(|info| info.crashed.is_some())
+                });
+                if r.page_crashes > crashes || r.engine_restarts > restarts || hog_stopped {
                     // Close the page that eats memory, as the user would.
                     if let Some(&id) = self.ids.first()
                         && r.space.tabs.get(id).is_some()
@@ -1666,8 +1749,10 @@ impl SelfTest {
                     if let Some(&id) = self.ids.first() {
                         r.close_tab(id);
                     }
+                    let pressure = super::memory_pressure().unwrap_or(0);
                     return Progress::Fail(format!(
-                        "the page wasn't stopped in 60 s; it shows \"{title}\""
+                        "the page wasn't stopped in 60 s; it shows \"{title}\" with memory \
+                         at {pressure}% of the budget"
                     ));
                 }
                 Progress::Wait

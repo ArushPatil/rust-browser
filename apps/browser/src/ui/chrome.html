@@ -5,226 +5,159 @@
 <meta name="color-scheme" content="light dark">
 <title>Oxide interface</title>
 <style>
-  /* Heights must add up to ui::HEIGHT (84) in ui.rs. Below them hangs the suggestion
-     list; the browser grows this view over the page while it shows. */
+  /* Heights must add up to ui::HEIGHT (84) in ui.rs: tab strip 40 + toolbar 44. Below
+     them hangs the suggestion list; the browser grows this view over the page while it
+     shows. Design follows Apple's Human Interface Guidelines: semantic colours whose
+     hierarchy is opacity, materials with a lit top edge, continuous corners, springs.
+     Motion only ever changes transform and opacity, which the GPU composites without
+     layout or paint, and every animation stops when it settles. */
   :root {
     color-scheme: light dark;
-    --chrome: #f3f3f6;
-    --chrome-edge: rgba(0, 0, 0, .10);
-    --glass: rgba(255, 255, 255, .62);
-    --glass-strong: #ffffff;
-    --edge: rgba(0, 0, 0, .08);
-    --text: #1d1d1f;
-    --muted: #6e6e73;
-    --hover: rgba(0, 0, 0, .05);
-    --press: rgba(0, 0, 0, .09);
-    --accent: #0b7dc1;
-    --ring: rgba(11, 125, 193, .28);
-    --lift: 0 .5px 1px rgba(0, 0, 0, .10), 0 2px 6px rgba(0, 0, 0, .06);
-    --shine: inset 0 .5px 0 rgba(255, 255, 255, .9);
-    --mode-ink: var(--text);
+    /* Window material: a soft vertical gradient, lighter at the top where light falls. */
+    --chrome-top: #f7f7f9;
+    --chrome: #eeeef1;
+    --separator: rgba(60, 60, 67, .16);
+    --hairline: rgba(0, 0, 0, .09);
+    --label: #1d1d1f;
+    --label-2: rgba(60, 60, 67, .62);
+    --label-3: rgba(60, 60, 67, .36);
+    --fill-1: rgba(120, 120, 128, .08);
+    --fill-2: rgba(120, 120, 128, .14);
+    --fill-3: rgba(120, 120, 128, .20);
+    --surface: #ffffff;
+    --field: rgba(255, 255, 255, .64);
+    --accent: #0a74c4;
+    --ring: rgba(10, 116, 196, .30);
+    --on-accent: #ffffff;
+    --specular: inset 0 .5px 0 rgba(255, 255, 255, .95);
+    --rim: 0 0 0 .5px rgba(0, 0, 0, .07);
+    --float: 0 1px 1.5px rgba(0, 0, 0, .08), 0 3px 10px rgba(0, 0, 0, .06);
+    --thumb: #ffffff;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --chrome: #222226;
-      --chrome-edge: rgba(0, 0, 0, .6);
-      --glass: rgba(255, 255, 255, .07);
-      --glass-strong: rgba(255, 255, 255, .14);
-      --edge: rgba(255, 255, 255, .09);
-      --text: #f5f5f7;
-      --muted: #98989d;
-      --hover: rgba(255, 255, 255, .07);
-      --press: rgba(255, 255, 255, .12);
-      --accent: #45b8e8;
-      --ring: rgba(69, 184, 232, .32);
-      --lift: 0 .5px 1px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .3);
-      --shine: inset 0 .5px 0 rgba(255, 255, 255, .12);
+      --chrome-top: #2a2a2e;
+      --chrome: #232326;
+      --separator: rgba(84, 84, 88, .55);
+      --hairline: rgba(0, 0, 0, .55);
+      --label: #f5f5f7;
+      --label-2: rgba(235, 235, 245, .62);
+      --label-3: rgba(235, 235, 245, .32);
+      --fill-1: rgba(120, 120, 128, .16);
+      --fill-2: rgba(120, 120, 128, .24);
+      --fill-3: rgba(120, 120, 128, .32);
+      --surface: #3a3a3e;
+      --field: rgba(255, 255, 255, .07);
+      --accent: #3fb3f0;
+      --ring: rgba(63, 179, 240, .36);
+      --specular: inset 0 .5px 0 rgba(255, 255, 255, .13);
+      --rim: 0 0 0 .5px rgba(0, 0, 0, .5);
+      --float: 0 1px 1.5px rgba(0, 0, 0, .4), 0 3px 10px rgba(0, 0, 0, .28);
+      --thumb: #5a5a5f;
     }
   }
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0; height: 100%; overflow: hidden; user-select: none;
-    font: 12.5px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-    -webkit-font-smoothing: antialiased;
-    color: var(--text); background: var(--chrome);
-  }
-  button {
-    font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0;
-    cursor: default;
-  }
-  svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5;
-        stroke-linecap: round; stroke-linejoin: round; }
-  /* Apple's continuous corners where the engine draws them, plain rounding elsewhere. */
-  .sq { border-radius: 9px; }
-  @supports (corner-shape: squircle) {
-    .sq { corner-shape: squircle; border-radius: 15px; }
-    .tab, #new, .icon { corner-shape: squircle; }
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .tab, .icon, #new, #modes button, #field, .row { transition: background .18s ease, box-shadow .18s ease, color .18s ease, opacity .18s ease; }
-  }
-
-  /* Tab strip */
-  #strip {
-    height: 40px; display: flex; align-items: center; padding: 4px 8px 0; gap: 4px;
-  }
-  body.frameless #strip { padding-left: 10px; }
-  #tabs {
-    display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto;
-    overflow-x: auto; scrollbar-width: none; padding: 2px 1px;
-  }
-  #tabs::-webkit-scrollbar { display: none; }
-  .tab {
-    position: relative; height: 30px; width: 220px; flex: 0 1 220px; min-width: 56px; max-width: 220px;
-    display: flex; align-items: center; gap: 8px; padding: 0 5px 0 11px;
-    border-radius: 9px; color: var(--muted);
-  }
-  @supports (corner-shape: squircle) { .tab { border-radius: 15px; } }
-  .tab:hover { background: var(--hover); color: var(--text); }
-  .tab.active { background: var(--glass-strong); color: var(--text); box-shadow: var(--lift), var(--shine); }
-  .tab .mark { position: relative; width: 16px; height: 16px; flex: none;
-               display: grid; place-items: center; }
-  .tab .mark img { width: 16px; height: 16px; border-radius: 4px; display: block; }
-  .tab .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); opacity: .55; }
-  .tab.asleep .title, .tab.asleep .mark, .tab.asleep .dot { opacity: .5; }
-  .tab .spin {
-    width: 12px; height: 12px; flex: none; border-radius: 50%;
-    border: 1.75px solid var(--edge); border-top-color: var(--accent);
-    animation: spin .8s linear infinite;
-  }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .tab .title {
-    flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; font-weight: 500;
-    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
-  }
-  .tab .title.crashed { color: #e5484d; }
-  .tab .close {
-    width: 20px; height: 20px; border-radius: 6px; flex: none; display: grid; place-items: center;
-    opacity: .7;
-  }
-  .tab .close:hover { background: var(--hover); opacity: 1; }
-  .tab .close:active { background: var(--press); }
-  .tab:not(.active):not(:hover) .close { opacity: 0; }
-  #new {
-    width: 28px; height: 28px; border-radius: 8px; flex: none; color: var(--muted);
-    display: grid; place-items: center;
-  }
-  @supports (corner-shape: squircle) { #new { border-radius: 14px; } }
-  #new:hover { background: var(--hover); color: var(--text); }
-  #new:active { background: var(--press); }
-
-  /* Toolbar */
-  #bar {
-    position: relative;
-    height: 44px; display: flex; align-items: center; gap: 2px; padding: 0 8px 2px;
-    border-bottom: .5px solid var(--chrome-edge);
-  }
-  /* A thin moving line along the bottom while the page loads. */
-  #bar.loading::after {
-    content: ""; position: absolute; left: 0; bottom: -1px; height: 2px; width: 30%;
-    background: linear-gradient(90deg, transparent, var(--accent), transparent);
-    animation: load 1.1s ease-in-out 9; /* stops after ~10 s, so a stuck page costs no CPU */
-  }
-  @keyframes load { from { left: -30%; } to { left: 100%; } }
-  @media (prefers-reduced-motion: reduce) {
-    #bar.loading::after { animation: none; left: 0; width: 100%; opacity: .5; }
-  }
-  .icon {
-    width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; color: var(--muted);
-  }
-  @supports (corner-shape: squircle) { .icon { border-radius: 16px; } }
-  .icon:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-  .icon:active:not(:disabled) { background: var(--press); }
-  .icon:disabled { opacity: .35; }
-  #field {
-    flex: 1; min-width: 200px; height: 34px; margin: 0 8px; padding: 0 4px 0 12px;
-    display: flex; align-items: center; gap: 6px;
-    background: var(--glass); border: .5px solid var(--edge); border-radius: 11px;
-    box-shadow: var(--shine);
-  }
-  @supports (corner-shape: squircle) { #field { corner-shape: squircle; border-radius: 18px; } }
-  #field:hover { background: var(--glass-strong); }
-  #field:focus-within {
-    background: var(--glass-strong); border-color: var(--accent);
-    box-shadow: 0 0 0 3.5px var(--ring), var(--lift);
-  }
-  #address {
-    flex: 1; min-width: 0; height: 100%; padding: 0 2px; border: 0; outline: none;
-    background: none; font-family: inherit; font-size: 13.5px; color: var(--text);
-    letter-spacing: -.005em;
-  }
-  #address::placeholder { color: var(--muted); }
-  #address::selection { background: var(--ring); }
-  #site { flex: none; display: flex; align-items: center; gap: 4px; color: var(--muted);
-          font-size: 12px; white-space: nowrap; }
-  #site[hidden] { display: none; }
-  #site.insecure { color: #c45f00; font-weight: 500; }
-  @media (prefers-color-scheme: dark) { #site.insecure { color: #ffa94d; } }
-  #star { width: 26px; height: 26px; border-radius: 13px; flex: none; display: grid;
-          place-items: center; color: var(--muted); }
-  #star:hover { background: var(--hover); color: var(--text); }
-  #star[hidden] { display: none; }
-  #star.on { color: #f5a623; }
-  #star.on svg { fill: currentColor; }
-  #zoom {
-    height: 26px; padding: 0 10px; margin-right: 4px; border-radius: 13px; color: var(--muted);
-    font-weight: 500; background: var(--glass); border: .5px solid var(--edge);
-  }
-  #zoom:hover { background: var(--glass-strong); color: var(--text); }
-  #zoom[hidden] { display: none; }
-
-  /* Modes: a segmented control */
-  #modes {
-    display: flex; gap: 2px; padding: 2px; margin-left: 4px; border-radius: 10px;
-    background: var(--hover); flex: none;
-  }
-  @supports (corner-shape: squircle) { #modes { corner-shape: squircle; border-radius: 17px; } #modes button { corner-shape: squircle; border-radius: 15px; } }
-  #modes button {
-    position: relative; height: 28px; padding: 0 11px; border-radius: 8px; color: var(--muted);
-    font-weight: 500;
-  }
-  #modes button:hover:not(.on) { color: var(--text); }
-  #modes button.on { color: var(--mode-ink); background: var(--glass-strong); box-shadow: var(--lift), var(--shine); }
-  #modes button.open:not(.on)::after {
-    content: ""; position: absolute; top: 5px; right: 4px; width: 4px; height: 4px;
-    border-radius: 50%; background: currentColor; opacity: .7;
-  }
-  #modes svg { display: inline-block; vertical-align: -2px; margin-right: 4px; }
-  body[data-mode="focus"] { --chrome: #f2eff8; --mode-ink: #8e44c9; --accent: #8e44c9; --ring: rgba(142, 68, 201, .25); }
-  body[data-mode="bank"] { --chrome: #ecf5ee; --mode-ink: #1f8a3b; --accent: #1f8a3b; --ring: rgba(31, 138, 59, .25); }
+  /* Each mode tints the whole window, as a different place should feel different. */
+  body[data-mode="focus"] { --chrome-top: #f6f3fa; --chrome: #eeeaf5; --accent: #8a46c8; --ring: rgba(138, 70, 200, .28); }
+  body[data-mode="bank"] { --chrome-top: #f2f8f3; --chrome: #e8f2ea; --accent: #1d8a3d; --ring: rgba(29, 138, 61, .28); }
   @media (prefers-color-scheme: dark) {
-    body[data-mode="focus"] { --chrome: #26222d; --mode-ink: #c38cf0; --accent: #c38cf0; }
-    body[data-mode="bank"] { --chrome: #1c2620; --mode-ink: #5fd37b; --accent: #5fd37b; }
+    body[data-mode="focus"] { --chrome-top: #2d2834; --chrome: #26222c; --accent: #c592f2; --ring: rgba(197, 146, 242, .34); }
+    body[data-mode="bank"] { --chrome-top: #243029; --chrome: #1e2822; --accent: #5ed47e; --ring: rgba(94, 212, 126, .32); }
   }
   body[data-mode="private"] {
     color-scheme: dark;
-    --chrome: #1b1c22; --chrome-edge: rgba(0, 0, 0, .6);
-    --glass: rgba(255, 255, 255, .07); --glass-strong: rgba(255, 255, 255, .14);
-    --edge: rgba(255, 255, 255, .09); --text: #f5f5f7; --muted: #9b9ba3;
-    --hover: rgba(255, 255, 255, .07); --press: rgba(255, 255, 255, .12);
-    --accent: #8f8cff; --ring: rgba(143, 140, 255, .3); --mode-ink: #b3b1ff;
-    --lift: 0 .5px 1px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .3);
-    --shine: inset 0 .5px 0 rgba(255, 255, 255, .1);
+    --chrome-top: #24252d; --chrome: #1c1d23;
+    --separator: rgba(84, 84, 88, .55); --hairline: rgba(0, 0, 0, .6);
+    --label: #f5f5f7; --label-2: rgba(235, 235, 245, .62); --label-3: rgba(235, 235, 245, .32);
+    --fill-1: rgba(120, 120, 128, .16); --fill-2: rgba(120, 120, 128, .24); --fill-3: rgba(120, 120, 128, .32);
+    --surface: #393a44; --field: rgba(255, 255, 255, .07);
+    --accent: #9d9aff; --ring: rgba(157, 154, 255, .34);
+    --specular: inset 0 .5px 0 rgba(255, 255, 255, .12);
+    --rim: 0 0 0 .5px rgba(0, 0, 0, .5);
+    --float: 0 1px 1.5px rgba(0, 0, 0, .45), 0 3px 10px rgba(0, 0, 0, .3);
+    --thumb: #55566a;
   }
-  .pill {
-    height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 12px;
-    margin: 0 2px; border-radius: 14px; background: var(--glass); border: .5px solid var(--edge);
-    /* A notice gives way before the address does. */
-    flex: 0 1 auto; min-width: 110px; max-width: 40%; white-space: nowrap;
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; user-select: none;
+    font: 12.5px/1.25 var(--font);
+    -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+    font-optical-sizing: auto; color: var(--label);
   }
-  .pill[hidden] { display: none; }
-  .pill span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .pill button {
-    height: 22px; padding: 0 9px; border-radius: 11px; font-weight: 600; color: var(--accent);
-    flex: none;
+  html { background: var(--chrome); }
+  body { background: linear-gradient(var(--chrome-top), var(--chrome) 84px); }
+  button {
+    font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0;
+    cursor: default; outline: none; -webkit-tap-highlight-color: transparent;
   }
-  .pill button:hover { background: var(--hover); }
-  .pill button.x { width: 22px; padding: 0; display: grid; place-items: center; color: var(--muted); }
-  #notice { border-color: rgba(212, 150, 20, .5); background: rgba(255, 184, 0, .12); }
-  #focus { color: var(--muted); }
+  :focus-visible { outline: none; }
+  button:focus-visible, .tab:focus-visible { box-shadow: 0 0 0 3px var(--ring); }
+  svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6;
+        stroke-linecap: round; stroke-linejoin: round; }
+
+  /* Feedback starts on pointer-down, never only on release. */
+  @media (prefers-reduced-motion: no-preference) {
+    .tab, .icon, #new, #star, #zoom, .pill button, .row, #field {
+      transition: background-color .18s ease, box-shadow .18s ease, color .18s ease, opacity .18s ease, transform .16s ease;
+    }
+    .icon:active:not(:disabled), #new:active, #star:active, #zoom:active, .pill button:active {
+      transform: scale(.92); transition-duration: .06s;
+    }
+  }
+
+  /* ---------- Tab strip ---------- */
+  #strip { height: 40px; display: flex; align-items: center; padding: 5px 8px 0; gap: 2px; }
+  #tabs {
+    display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto;
+    overflow-x: auto; scrollbar-width: none; padding: 3px 2px;
+  }
+  #tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    position: relative; height: 29px; flex: 0 1 216px; width: 216px; min-width: 52px; max-width: 216px;
+    display: flex; align-items: center; justify-content: center; padding: 0 28px;
+    border-radius: 9px; color: var(--label-2);
+  }
+  @supports (corner-shape: squircle) { .tab { corner-shape: squircle; border-radius: 15px; } }
+  .tab:hover { background: var(--fill-1); color: var(--label); }
+  .tab.active { background: var(--surface); color: var(--label); box-shadow: var(--specular), var(--rim), var(--float); }
+  /* Hairline between quiet tabs, as Safari draws; gone beside a lit one. */
+  .tab::after {
+    content: ""; position: absolute; left: -2.5px; top: 9px; bottom: 9px; width: 1px;
+    background: var(--separator); transform: scaleX(.5);
+  }
+  .tab:first-child::after, .tab.active::after, .tab:hover::after,
+  .tab.active + .tab::after, .tab:hover + .tab::after, .tab.leaving::after, .tab.leaving + .tab::after { opacity: 0; }
+  .tab .body { display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; }
+  .tab .mark { position: relative; width: 16px; height: 16px; flex: none; display: grid; place-items: center; }
+  .tab .mark img { width: 16px; height: 16px; border-radius: 3.5px; display: block; }
+  .tab .dot { width: 14px; height: 14px; flex: none; border-radius: 4px; background: var(--fill-3); }
+  .tab .busy { width: 14px; height: 14px; flex: none; color: var(--label-2); }
+  .tab .busy svg { width: 14px; height: 14px; stroke-width: 1.7; }
+  @media (prefers-reduced-motion: no-preference) {
+    .tab .busy svg { animation: tick .9s steps(8) infinite; }
+  }
+  @keyframes tick { to { transform: rotate(360deg); } }
+  .tab.asleep .title, .tab.asleep .mark, .tab.asleep .dot { opacity: .45; }
+  .tab .title {
+    min-width: 0; white-space: nowrap; overflow: hidden; font-weight: 500; letter-spacing: -.003em;
+  }
+  .tab .title.fade { mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent); }
+  .tab .title.crashed { color: #e5484d; }
+  /* Close sits at the left, shown on hover, as in Safari. */
+  .tab .close {
+    position: absolute; left: 6px; top: 50%; margin-top: -9px;
+    width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center;
+    color: var(--label-2); opacity: 0;
+  }
+  .tab .close svg { width: 9px; height: 9px; stroke-width: 1.9; }
+  .tab:hover .close, .tab:focus-within .close { opacity: 1; }
+  .tab .close:hover { background: var(--fill-2); color: var(--label); }
+  .tab .close:active { background: var(--fill-3); }
+  .tab.leaving { pointer-events: none; min-width: 0; padding: 0; overflow: hidden; }
   /* Focus mode: same-site tabs share a colour along their bottom edge. */
   .tab[data-group]::before {
-    content: ""; position: absolute; left: 14px; right: 14px; bottom: 2px; height: 2.5px;
+    content: ""; position: absolute; left: 30%; right: 30%; bottom: 2px; height: 2.5px;
     border-radius: 2px; background: var(--group);
   }
   .tab[data-group="0"] { --group: #0a84ff; }
@@ -233,83 +166,247 @@
   .tab[data-group="3"] { --group: #ff9f0a; }
   .tab[data-group="4"] { --group: #bf5af2; }
   .tab[data-group="5"] { --group: #ffd60a; }
+  #new {
+    width: 28px; height: 28px; border-radius: 50%; flex: none; color: var(--label-2);
+    display: grid; place-items: center; margin-left: 2px;
+  }
+  #new:hover { background: var(--fill-1); color: var(--label); }
+  #new:active { background: var(--fill-2); }
 
-  /* Window buttons: Apple's three circles, at the left of the tab strip, when the window
-     has no Windows title bar. Grey while another window has the keyboard. */
-  #lights { display: none; align-items: center; gap: 8px; padding: 0 12px 0 6px; height: 100%; flex: none; }
+  /* Window buttons: Apple's three circles, when the window has no Windows title bar.
+     Grey while another window has the keyboard; glyphs show while the pointer is over. */
+  #lights { display: none; align-items: center; gap: 8px; padding: 0 14px 0 6px; height: 100%; flex: none; }
   body.frameless #lights { display: flex; }
+  body.frameless #strip { padding-left: 10px; }
   #lights button {
     width: 12px; height: 12px; border-radius: 50%; display: grid; place-items: center;
-    box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .18);
+    box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .16);
+    background-image: linear-gradient(rgba(255, 255, 255, .16), rgba(255, 255, 255, 0));
   }
-  #lights svg { width: 8px; height: 8px; stroke: rgba(0, 0, 0, .55); stroke-width: 1.6; opacity: 0; }
-  #lights:hover svg { opacity: 1; }
-  #w-close { background: #ff5f57; }
-  #w-min { background: #febc2e; }
-  #w-max { background: #28c840; }
-  #lights button:active { filter: brightness(.85); }
-  body.inactive #lights:not(:hover) button { background: #d9d9dc; }
-  @media (prefers-color-scheme: dark) { body.inactive #lights:not(:hover) button { background: #4b4b50; } }
-  body[data-mode="private"].inactive #lights:not(:hover) button { background: #4b4b50; }
+  #lights button:focus-visible { box-shadow: 0 0 0 2.5px var(--ring); }
+  #lights svg { width: 8px; height: 8px; stroke: rgba(0, 0, 0, .55); stroke-width: 1.7; opacity: 0; }
+  #lights:hover svg, #lights:focus-within svg { opacity: 1; }
+  #w-close { background-color: #ff5f57; }
+  #w-min { background-color: #febc2e; }
+  #w-max { background-color: #28c840; }
+  #lights button:active { filter: brightness(.82); }
+  body.inactive #lights:not(:hover) button { background-color: var(--fill-3); box-shadow: inset 0 0 0 .5px var(--hairline); }
   #grab { flex: 1; align-self: stretch; min-width: 24px; }
-  /* The window's top edge, for resizing, since Windows' own edge is under the strip. */
   #edge { position: fixed; top: 0; left: 0; right: 0; height: 4px; cursor: ns-resize; display: none; z-index: 5; }
   body.frameless:not(.maximized) #edge { display: block; }
 
-  /* Suggestions under the address bar */
-  #suggest { padding: 6px 0 10px; border-bottom: .5px solid var(--chrome-edge); }
-  #suggest[hidden] { display: none; }
-  .row {
-    height: 36px; display: flex; align-items: center; gap: 11px; padding: 0 12px;
-    border-radius: 9px; white-space: nowrap; overflow: hidden; color: var(--text);
+  /* ---------- Toolbar ---------- */
+  #bar {
+    position: relative; height: 44px; display: flex; align-items: center; gap: 2px;
+    padding: 0 8px 2px; box-shadow: 0 .5px 0 var(--hairline);
   }
-  @supports (corner-shape: squircle) { .row { corner-shape: squircle; border-radius: 15px; } }
-  .row:hover { background: var(--hover); }
-  .row.sel { background: var(--accent); color: #fff; }
+  .icon {
+    width: 32px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: var(--label-2);
+  }
+  @supports (corner-shape: squircle) { .icon { corner-shape: squircle; border-radius: 14px; } }
+  .icon:hover:not(:disabled) { background: var(--fill-1); color: var(--label); }
+  .icon:active:not(:disabled) { background: var(--fill-2); }
+  .icon:disabled { color: var(--label-3); }
+  .icon svg { stroke-width: 1.75; }
+
+  /* The address field: the site's name centred while nobody types, as in Safari; the
+     whole address, left-aligned and selected, the moment someone clicks. */
+  #field {
+    position: relative; flex: 1; min-width: 200px; height: 32px; margin: 0 8px;
+    display: flex; align-items: center; overflow: hidden;
+    background: var(--field); border-radius: 10px;
+    box-shadow: var(--specular), inset 0 0 0 .5px var(--hairline);
+  }
+  @supports (corner-shape: squircle) { #field { corner-shape: squircle; border-radius: 17px; } }
+  #field:hover { background: var(--surface); }
+  #field:focus-within { background: var(--surface); box-shadow: 0 0 0 3.5px var(--ring), inset 0 0 0 1px var(--accent); }
+  #address {
+    flex: 1; min-width: 0; height: 100%; padding: 0 12px 0 14px; border: 0; outline: none;
+    background: none; font-family: inherit; font-size: 13.5px; color: var(--label);
+    letter-spacing: -.006em;
+  }
+  #address::placeholder { color: var(--label-2); }
+  #address:not(:focus) { text-align: center; }
+  #address::selection { background: var(--ring); }
+  #field.idle #address { color: transparent; caret-color: transparent; }
+  #pretty {
+    position: absolute; inset: 0 40px; display: none; align-items: center; justify-content: center;
+    gap: 5px; pointer-events: none; font-size: 13.5px; letter-spacing: -.006em; white-space: nowrap; overflow: hidden;
+  }
+  #field.idle #pretty { display: flex; }
+  #site { display: flex; align-items: center; color: var(--label-2); flex: none; }
+  #site.insecure { color: #c45f00; font-weight: 600; font-size: 12px; }
+  @media (prefers-color-scheme: dark) { #site.insecure { color: #ffa94d; } }
+  body[data-mode="private"] #site.insecure { color: #ffa94d; }
+  #host { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  /* While a page loads, a soft light runs along the field's lower edge. */
+  #field.loading::after {
+    content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 34%;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent); opacity: .85;
+    animation: load 1.15s cubic-bezier(.45, 0, .55, 1) 9; /* stops after ~10 s: a stuck page costs no CPU */
+  }
+  @keyframes load { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+  @media (prefers-reduced-motion: reduce) {
+    #field.loading::after { animation: none; width: 100%; opacity: .35; }
+  }
+  #star { width: 26px; height: 26px; margin-right: 3px; border-radius: 50%; flex: none; display: grid;
+          place-items: center; color: var(--label-2); }
+  #star:hover { background: var(--fill-1); color: var(--label); }
+  #star[hidden] { display: none; }
+  #star.on { color: #f5a623; }
+  #star.on svg { fill: currentColor; }
+  #zoom {
+    height: 24px; padding: 0 10px; margin-right: 4px; border-radius: 12px; color: var(--label-2);
+    font-weight: 500; font-variant-numeric: tabular-nums; background: var(--fill-1);
+  }
+  #zoom:hover { background: var(--fill-2); color: var(--label); }
+  #zoom[hidden] { display: none; }
+
+  /* ---------- Modes: a segmented control with a liquid glass thumb ----------
+     The thumb is moved by a spring in script: it follows a drag, stretches along its
+     path in proportion to its speed and settles with a small overshoot. Each label
+     lights in its mode's colour as the glass passes over it. */
+  #modes {
+    position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+    padding: 2px; margin-left: 4px; border-radius: 999px; background: var(--fill-2);
+    box-shadow: inset 0 .5px 1px rgba(0, 0, 0, .06); flex: none; touch-action: none;
+  }
+  #modes button {
+    position: relative; z-index: 1; height: 26px; padding: 0 12px; border-radius: 999px;
+    display: grid; place-items: center; font-weight: 500; letter-spacing: -.003em;
+  }
+  #modes .lbl { grid-area: 1 / 1; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  #modes .off { color: var(--label-2); }
+  #modes .on { color: var(--ink); opacity: 0; font-weight: 600; }
+  #modes button:hover .off { color: var(--label); }
+  #modes button[data-mode="everyday"] { --ink: var(--label); }
+  #modes button[data-mode="focus"] { --ink: #8a46c8; }
+  #modes button[data-mode="bank"] { --ink: #1d8a3d; }
+  #modes button[data-mode="private"] { --ink: #6f6bf0; }
+  @media (prefers-color-scheme: dark) {
+    #modes button[data-mode="focus"] { --ink: #c592f2; }
+    #modes button[data-mode="bank"] { --ink: #5ed47e; }
+    #modes button[data-mode="private"] { --ink: #a9a6ff; }
+  }
+  body[data-mode="private"] #modes button[data-mode="focus"] { --ink: #c592f2; }
+  body[data-mode="private"] #modes button[data-mode="bank"] { --ink: #5ed47e; }
+  body[data-mode="private"] #modes button[data-mode="private"] { --ink: #a9a6ff; }
+  #modes button.open:not(.current)::after {
+    content: ""; position: absolute; top: 4px; right: 5px; width: 4px; height: 4px;
+    border-radius: 50%; background: var(--label-2);
+  }
+  #modes svg { width: 10px; height: 11px; stroke-width: 1.6; }
+  #thumb {
+    position: absolute; z-index: 0; top: 2px; left: 0; height: 26px; width: 60px;
+    border-radius: 999px; transform-origin: 50% 50%; will-change: transform;
+    background: linear-gradient(var(--near-tint, transparent), var(--near-tint, transparent)), var(--thumb);
+    box-shadow: inset 0 .5px 0 rgba(255, 255, 255, .9), inset 0 -.5px 0 rgba(255, 255, 255, .25),
+                0 0 0 .5px rgba(0, 0, 0, .05), 0 1px 2px rgba(0, 0, 0, .10), 0 3px 8px rgba(0, 0, 0, .07);
+    visibility: hidden;
+  }
+  #thumb.ready { visibility: visible; }
+  /* Pressed or dragged, the thumb lifts into clearer glass, as in iOS. */
+  #thumb.lens {
+    background: linear-gradient(var(--near-tint, transparent), var(--near-tint, transparent)), color-mix(in srgb, var(--thumb) 72%, transparent);
+    box-shadow: inset 0 .5px 0 rgba(255, 255, 255, .95), inset 0 0 0 .5px rgba(255, 255, 255, .5),
+                0 0 0 .5px rgba(0, 0, 0, .06), 0 2px 4px rgba(0, 0, 0, .10), 0 6px 16px rgba(0, 0, 0, .12);
+  }
+  @media (prefers-color-scheme: dark) {
+    #thumb { box-shadow: inset 0 .5px 0 rgba(255, 255, 255, .18), 0 0 0 .5px rgba(0, 0, 0, .4), 0 1px 3px rgba(0, 0, 0, .35); }
+  }
+  body[data-mode="private"] #thumb { box-shadow: inset 0 .5px 0 rgba(255, 255, 255, .16), 0 0 0 .5px rgba(0, 0, 0, .4), 0 1px 3px rgba(0, 0, 0, .35); }
+  #thumb[data-near="focus"] { --near-tint: rgba(138, 70, 200, .10); }
+  #thumb[data-near="bank"] { --near-tint: rgba(29, 138, 61, .10); }
+  #thumb[data-near="private"] { --near-tint: rgba(111, 107, 240, .12); }
+
+  /* Notices beside the address field */
+  .pill {
+    height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 3px 0 12px;
+    margin: 0 2px; border-radius: 14px; background: var(--fill-1);
+    box-shadow: inset 0 0 0 .5px var(--hairline);
+    flex: 0 1 auto; min-width: 110px; max-width: 40%; white-space: nowrap;
+  }
+  .pill[hidden] { display: none; }
+  .pill span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .pill button { height: 22px; padding: 0 10px; border-radius: 11px; font-weight: 600; color: var(--accent); flex: none; }
+  .pill button:hover { background: var(--fill-2); }
+  .pill button.x { width: 22px; padding: 0; display: grid; place-items: center; color: var(--label-2); }
+  #notice { background: rgba(255, 179, 0, .13); box-shadow: inset 0 0 0 .5px rgba(214, 150, 0, .45); }
+  #focus { color: var(--label-2); font-variant-numeric: tabular-nums; }
+
+  /* A window without the keyboard quiets its controls, as macOS does. */
+  body.inactive .tab.active, body.inactive #modes .on { color: var(--label-2); }
+  body.inactive .icon:not(:disabled) { color: var(--label-3); }
+
+  /* ---------- Suggestions under the address field ---------- */
+  #suggest { padding: 4px 0 10px; box-shadow: 0 .5px 0 var(--hairline); background: var(--chrome); }
+  #suggest[hidden] { display: none; }
+  .head { height: 24px; display: flex; align-items: flex-end; padding: 0 12px 4px; color: var(--label-2);
+          font-size: 11px; font-weight: 600; letter-spacing: .01em; }
+  .row {
+    height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 12px;
+    border-radius: 8px; white-space: nowrap; overflow: hidden; color: var(--label);
+  }
+  @supports (corner-shape: squircle) { .row { corner-shape: squircle; border-radius: 14px; } }
+  .row:hover { background: var(--fill-1); }
+  .row.sel { background: var(--accent); color: var(--on-accent); }
   .row.sel .detail, .row.sel svg { color: rgba(255, 255, 255, .85); }
-  .row svg { flex: none; color: var(--muted); }
-  .row .text { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+  .row svg { flex: none; color: var(--label-2); }
+  .row .text { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; letter-spacing: -.006em; }
   .row .text b { font-weight: 600; }
-  .row .detail { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; flex: 0 10 auto; min-width: 0; }
+  .row .detail { color: var(--label-2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; flex: 0 10 auto; min-width: 0; }
+
+  /* Accessibility settings */
+  @media (prefers-reduced-transparency: reduce) {
+    #field, #thumb.lens { background: var(--surface); }
+  }
+  @media (prefers-contrast: more) {
+    #field, .tab.active, #thumb, .pill { box-shadow: inset 0 0 0 1px var(--label-2); }
+    .tab::after { background: var(--label-2); }
+  }
+  @media (forced-colors: active) {
+    #thumb { forced-color-adjust: none; background: Highlight; }
+    #modes .on { color: HighlightText; }
+  }
 </style>
 </head>
 <body data-mode="everyday">
   <div id="edge"></div>
   <div id="strip">
     <div id="lights">
-      <button id="w-close" title="Close" aria-label="Close"><svg viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5"/></svg></button>
-      <button id="w-min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 8 8"><path d="M1.2 4h5.6"/></svg></button>
-      <button id="w-max" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 8 8"><path d="M4 1.2v5.6M1.2 4h5.6"/></svg></button>
+      <button id="w-close" title="Close" aria-label="Close"><svg viewBox="0 0 8 8"><path d="M1.6 1.6l4.8 4.8M6.4 1.6l-4.8 4.8"/></svg></button>
+      <button id="w-min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 8 8"><path d="M1.3 4h5.4"/></svg></button>
+      <button id="w-max" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 8 8"><path d="M2 2h2.6L2 4.6zM6 6H3.4L6 3.4z" fill="rgba(0,0,0,.55)" stroke="none"/></svg></button>
     </div>
     <div id="tabs" role="tablist"></div>
-    <button id="new" title="New tab (Ctrl+T)">
-      <svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>
+    <button id="new" title="New tab (Ctrl+T)" aria-label="New tab">
+      <svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 2v10M2 7h10" stroke-width="1.7"/></svg>
     </button>
     <div id="grab"></div>
   </div>
   <div id="bar">
-    <button class="icon" id="back" title="Back (Alt+Left)" disabled>
-      <svg width="18" height="18" viewBox="0 0 18 18"><path d="M15 9H3.5M8 4 3 9l5 5"/></svg>
+    <button class="icon" id="back" title="Back (Alt+Left)" aria-label="Back" disabled>
+      <svg width="18" height="18" viewBox="0 0 18 18"><path d="M11 3.5 5.5 9l5.5 5.5"/></svg>
     </button>
-    <button class="icon" id="forward" title="Forward (Alt+Right)" disabled>
-      <svg width="18" height="18" viewBox="0 0 18 18"><path d="M3 9h11.5M10 4l5 5-5 5"/></svg>
-    </button>
-    <button class="icon" id="reload" title="Reload (Ctrl+R)">
-      <svg width="18" height="18" viewBox="0 0 18 18"><path d="M14.5 9a5.5 5.5 0 1 1-1.6-3.9M15 3v3.5h-3.5"/></svg>
+    <button class="icon" id="forward" title="Forward (Alt+Right)" aria-label="Forward" disabled>
+      <svg width="18" height="18" viewBox="0 0 18 18"><path d="m7 3.5 5.5 5.5L7 14.5"/></svg>
     </button>
     <div id="field">
-      <span id="site" hidden></span>
-      <input id="address" spellcheck="false" autocomplete="off"
-             placeholder="Search or type a web address">
-      <button id="star" title="Bookmark this page (Ctrl+D)" hidden>
+      <input id="address" spellcheck="false" autocomplete="off" aria-label="Address and search"
+             placeholder="Search or enter website name">
+      <div id="pretty" aria-hidden="true"><span id="site"></span><span id="host"></span></div>
+      <button id="star" title="Bookmark this page (Ctrl+D)" aria-label="Bookmark" hidden>
         <svg width="15" height="15" viewBox="0 0 16 16"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>
       </button>
     </div>
+    <button class="icon" id="reload" title="Reload (Ctrl+R)" aria-label="Reload">
+      <svg width="17" height="17" viewBox="0 0 18 18"><path d="M14.6 9.6A5.7 5.7 0 1 1 13 5.1M13.6 2.6v3.2h-3.2"/></svg>
+    </button>
     <button id="zoom" title="Reset zoom (Ctrl+0)" hidden>100%</button>
     <div class="pill" id="notice" hidden>
       <span id="notice-text"></span>
       <button id="notice-open"></button>
-      <button class="x" id="notice-close" title="Dismiss">
+      <button class="x" id="notice-close" title="Dismiss" aria-label="Dismiss">
         <svg width="10" height="10" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg>
       </button>
     </div>
@@ -317,11 +414,12 @@
       <span id="focus-text"></span>
       <button id="focus-button"></button>
     </div>
-    <div id="modes" role="tablist" aria-label="Mode">
-      <button data-mode="everyday" title="Everyday: ad blocking, tab sleep, extensions">Everyday</button>
-      <button data-mode="focus" title="Focus: blocks distracting sites for a while, groups tabs by site">Focus</button>
-      <button data-mode="bank" title="Bank: sealed off, banks and payment sites only, nothing kept"><svg width="11" height="12" viewBox="0 0 11 12"><rect x="1.5" y="5.5" width="8" height="5.5" rx="1"/><path d="M3.3 5.5V3.8a2.2 2.2 0 0 1 4.4 0v1.7"/></svg>Bank</button>
-      <button data-mode="private" title="Private: nothing kept after you close it (Ctrl+Shift+N)">Private</button>
+    <div id="modes" role="radiogroup" aria-label="Mode">
+      <div id="thumb"></div>
+      <button data-mode="everyday" role="radio" title="Everyday: ad blocking, tab sleep, extensions"><span class="lbl off">Everyday</span><span class="lbl on" aria-hidden="true">Everyday</span></button>
+      <button data-mode="focus" role="radio" title="Focus: blocks distracting sites for a while, groups tabs by site"><span class="lbl off">Focus</span><span class="lbl on" aria-hidden="true">Focus</span></button>
+      <button data-mode="bank" role="radio" title="Bank: sealed off, banks and payment sites only, nothing kept"><span class="lbl off"><svg viewBox="0 0 10 11"><rect x="1.3" y="4.8" width="7.4" height="5.2" rx="1.2"/><path d="M3 4.8V3.3a2 2 0 0 1 4 0v1.5"/></svg>Bank</span><span class="lbl on" aria-hidden="true"><svg viewBox="0 0 10 11"><rect x="1.3" y="4.8" width="7.4" height="5.2" rx="1.2"/><path d="M3 4.8V3.3a2 2 0 0 1 4 0v1.5"/></svg>Bank</span></button>
+      <button data-mode="private" role="radio" title="Private: nothing kept after you close it (Ctrl+Shift+N)"><span class="lbl off">Private</span><span class="lbl on" aria-hidden="true">Private</span></button>
     </div>
   </div>
   <div id="suggest" hidden><div id="rows" role="listbox"></div></div>
@@ -330,25 +428,69 @@
 (() => {
   const send = (message) => window.ipc.postMessage(JSON.stringify(message));
   const $ = (id) => document.getElementById(id);
-  const tabsEl = $("tabs"), address = $("address");
+  const tabsEl = $("tabs"), address = $("address"), field = $("field");
   let state = null;
   let editing = false;
+  // Set once the first state is drawn: nothing animates before that.
+  let drawn = false;
   // The tab the address bar last showed, and whether it was emptied for a new tab.
   let shownTab = null;
   let emptied = false;
 
-  const closeIcon = '<svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg>';
+  // ---------- Motion ----------
+  // Apple's interfaces move on springs: described by how quickly they respond and how
+  // much they overshoot, not by a duration. CSS takes a spring as a linear() curve,
+  // sampled here from the same model the mode thumb runs on. Animations run on the
+  // compositor (transform and opacity), and end when they settle.
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const canLinear = CSS.supports("animation-timing-function", "linear(0, 1)");
+  function springCurve(response, damping) {
+    const w = (2 * Math.PI) / response, k = w * w, c = 2 * damping * w, dt = 1 / 600;
+    let x = 0, v = 0, t = 0;
+    const samples = [];
+    while (t < 2) {
+      v += (k * (1 - x) - c * v) * dt; x += v * dt; t += dt;
+      samples.push(x);
+      if (t > 0.15 && Math.abs(1 - x) < 0.002 && Math.abs(v) < 0.03) break;
+    }
+    const points = [0];
+    for (let i = 1; i < 32; i++) points.push(+samples[Math.floor((samples.length - 1) * i / 32)].toFixed(4));
+    points.push(1);
+    return { easing: "linear(" + points.join(", ") + ")", duration: Math.round(t * 1000) };
+  }
+  const SPRING = {
+    snappy: springCurve(0.3, 0.86),
+    bouncy: springCurve(0.42, 0.72),
+  };
+  function animate(el, frames, kind = "snappy") {
+    if (reduced.matches) {
+      // Gentler, not gone: a short crossfade where there was movement.
+      const fades = frames.map((f) => ("opacity" in f ? { opacity: f.opacity } : {}));
+      return el.animate(fades, { duration: 140, easing: "ease-out" });
+    }
+    const spring = SPRING[kind];
+    return el.animate(frames, canLinear
+      ? { duration: spring.duration, easing: spring.easing }
+      : { duration: 320, easing: "cubic-bezier(.2, .9, .3, 1)" });
+  }
 
-  // The tab's mark: a spinner while loading, else the site's icon, else a plain dot.
+  // ---------- Tabs ----------
+  const closeIcon = '<svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2l-6 6"/></svg>';
+  // Apple's activity indicator: eight spokes, fading round.
+  const busyIcon = '<svg viewBox="0 0 16 16">' + [0, 1, 2, 3, 4, 5, 6, 7].map((i) =>
+    `<path d="M8 1.8v2.6" opacity="${(0.22 + i * 0.11).toFixed(2)}" transform="rotate(${i * 45} 8 8)"/>`).join("") + "</svg>";
+
+  // The tab's mark: the spinner while loading, else the site's icon, else a plain tile.
   // Rebuilt only when it changes, so icons don't flicker.
   function setMark(mark, tab) {
     const icon = tab.loading ? null : (tab.favicon || null);
-    const key = tab.loading ? "spin" : (icon ? "icon " + icon : "dot");
+    const key = tab.loading ? "busy" : (icon ? "icon " + icon : "dot");
     if (mark.dataset.key === key) return;
     mark.dataset.key = key;
     mark.textContent = "";
     if (tab.loading) {
-      mark.className = "spin";
+      mark.className = "busy";
+      mark.innerHTML = busyIcon;
       return;
     }
     if (!icon) {
@@ -359,7 +501,7 @@
     const img = document.createElement("img");
     img.alt = "";
     img.referrerPolicy = "no-referrer";
-    // A missing or broken icon falls back to the dot.
+    // A missing or broken icon falls back to the plain tile.
     img.addEventListener("error", () => {
       mark.className = "dot";
       mark.textContent = "";
@@ -368,41 +510,74 @@
     mark.append(img);
   }
 
+  function makeTab(tab) {
+    const el = document.createElement("div");
+    el.className = "tab";
+    el.dataset.id = String(tab.id);
+    el.setAttribute("role", "tab");
+    const close = document.createElement("button");
+    close.className = "close";
+    close.title = "Close tab (Ctrl+W)";
+    close.setAttribute("aria-label", "Close tab");
+    close.innerHTML = closeIcon;
+    close.addEventListener("mousedown", (e) => e.stopPropagation());
+    close.addEventListener("click", (e) => {
+      e.stopPropagation();
+      send({ cmd: "close_tab", id: tab.id });
+    });
+    const body = document.createElement("span");
+    body.className = "body";
+    const mark = document.createElement("span");
+    const title = document.createElement("span");
+    title.className = "title";
+    body.append(mark, title);
+    el.append(close, body);
+    el._mark = mark;
+    el._title = title;
+    el.addEventListener("mousedown", (e) => {
+      if (e.button === 0) send({ cmd: "activate", id: tab.id });
+    });
+    el.addEventListener("auxclick", (e) => {
+      if (e.button === 1) send({ cmd: "close_tab", id: tab.id });
+    });
+    return el;
+  }
+
+  // A new tab grows into place; a closed one shrinks away, and its neighbours close up.
+  function enter(el) {
+    animate(el, [
+      { maxWidth: "0px", minWidth: "0px", opacity: 0, transform: "scale(.88)" },
+      { maxWidth: "216px", minWidth: "52px", opacity: 1, transform: "none" },
+    ]);
+  }
+  function leave(el) {
+    el.classList.add("leaving");
+    delete el.dataset.id;
+    const width = el.getBoundingClientRect().width;
+    const motion = animate(el, [
+      { maxWidth: width + "px", width: width + "px", marginRight: "0px", opacity: 1, transform: "none" },
+      { maxWidth: "0px", width: "0px", marginRight: "-4px", opacity: 0, transform: "scale(.88)" },
+    ]);
+    el.style.maxWidth = "0px";
+    el.style.marginRight = "-4px";
+    el.style.opacity = "0";
+    motion.finished.then(() => el.remove(), () => el.remove());
+  }
+
   function renderTabs() {
     // Reuse elements by id so hover and close buttons don't flicker on every update.
-    const existing = new Map([...tabsEl.children].map((el) => [el.dataset.id, el]));
+    const live = () => [...tabsEl.children].filter((el) => !el.classList.contains("leaving"));
+    const existing = new Map(live().map((el) => [el.dataset.id, el]));
     const wanted = new Set();
     state.tabs.forEach((tab, index) => {
       const key = String(tab.id);
       wanted.add(key);
       let el = existing.get(key);
-      if (!el) {
-        el = document.createElement("div");
-        el.className = "tab";
-        el.dataset.id = key;
-        el.setAttribute("role", "tab");
-        const mark = document.createElement("span");
-        const title = document.createElement("span");
-        title.className = "title";
-        const close = document.createElement("button");
-        close.className = "close";
-        close.title = "Close tab (Ctrl+W)";
-        close.innerHTML = closeIcon;
-        close.addEventListener("click", (e) => {
-          e.stopPropagation();
-          send({ cmd: "close_tab", id: tab.id });
-        });
-        el.append(mark, title, close);
-        el.addEventListener("mousedown", (e) => {
-          if (e.button === 0) send({ cmd: "activate", id: tab.id });
-        });
-        el.addEventListener("auxclick", (e) => {
-          if (e.button === 1) send({ cmd: "close_tab", id: tab.id });
-        });
-      }
-      const [mark, title] = el.children;
-      setMark(mark, tab);
-      title.textContent = tab.title;
+      const added = !el;
+      if (added) el = makeTab(tab);
+      setMark(el._mark, tab);
+      const title = el._title;
+      if (title.textContent !== tab.title) title.textContent = tab.title;
       title.classList.toggle("crashed", tab.crashed);
       el.title = tab.asleep
         ? tab.title + "\nAsleep to save memory. Click to reopen it."
@@ -412,16 +587,235 @@
       if (tab.group === null || tab.group === undefined) delete el.dataset.group;
       else el.dataset.group = String(tab.group);
       el.setAttribute("aria-selected", tab.active ? "true" : "false");
-      if (tabsEl.children[index] !== el) tabsEl.insertBefore(el, tabsEl.children[index] || null);
+      const here = live()[index];
+      if (here !== el) tabsEl.insertBefore(el, here || null);
+      if (added && drawn) enter(el);
     });
-    for (const [key, el] of existing) if (!wanted.has(key)) el.remove();
+    for (const [key, el] of existing) {
+      if (wanted.has(key)) continue;
+      if (drawn && !reduced.matches) leave(el);
+      else el.remove();
+    }
+    // Long titles fade out at the end instead of being cut.
+    for (const el of live()) {
+      const title = el._title;
+      title.classList.toggle("fade", title.scrollWidth > title.clientWidth + 1);
+    }
     const active = tabsEl.querySelector(".tab.active");
     if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
+  // ---------- Modes: the liquid thumb ----------
+  const modesEl = $("modes"), thumb = $("thumb");
+  const segments = [...modesEl.querySelectorAll("button")];
+  const seg = {
+    x: 0, v: 0, target: 0, scale: 1, sv: 0, scaleTarget: 1,
+    width: 0, lefts: [], raf: 0, last: 0, placed: false,
+    drag: null, pending: null, pendingAt: 0, pendingTimer: 0,
+    // Measurements for the self-test: gaps between frames and the largest stretch.
+    gaps: [], stretch: 0,
+  };
+  const indexOf = (mode) => Math.max(0, segments.findIndex((b) => b.dataset.mode === mode));
+  function measure() {
+    seg.width = segments[0].offsetWidth;
+    seg.lefts = segments.map((b) => b.offsetLeft);
+    thumb.style.width = seg.width + "px";
+  }
+  function nearest(x) {
+    let best = 0;
+    seg.lefts.forEach((left, i) => { if (Math.abs(left - x) < Math.abs(seg.lefts[best] - x)) best = i; });
+    return best;
+  }
+  function paint() {
+    // Stretch along the path in proportion to speed, thinning a little across it, so the
+    // glass reads as liquid in motion; at rest it is a perfect capsule.
+    const stretch = Math.min(Math.abs(seg.v) / 2200, 0.24);
+    if (stretch > seg.stretch) seg.stretch = stretch;
+    const sx = seg.scale * (1 + stretch), sy = seg.scale * (1 - stretch * 0.38);
+    thumb.style.transform = `translate3d(${seg.x.toFixed(2)}px, 0, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+    segments.forEach((b, i) => {
+      const p = Math.max(0, Math.min(1, 1 - Math.abs(seg.lefts[i] - seg.x) / (seg.width * 0.9)));
+      const [off, on] = b._labels;
+      on.style.opacity = p.toFixed(3);
+      off.style.opacity = (1 - p).toFixed(3);
+    });
+    const near = segments[nearest(seg.x)].dataset.mode;
+    if (thumb.dataset.near !== near) thumb.dataset.near = near;
+  }
+  function frame(now) {
+    if (seg.gaps.length < 400) seg.gaps.push(now - seg.last);
+    const elapsed = Math.min((now - seg.last) / 1000, 1 / 20);
+    seg.last = now;
+    // Position: firm while following a finger, softer with a small overshoot otherwise.
+    const following = seg.drag && seg.drag.moved;
+    const response = following ? 0.09 : 0.36;
+    const damping = following ? 1 : 0.74;
+    const w = (2 * Math.PI) / response;
+    const ws = (2 * Math.PI) / 0.28;
+    for (let t = 0; t < elapsed; t += 1 / 480) {
+      const dt = Math.min(1 / 480, elapsed - t);
+      seg.v += (w * w * (seg.target - seg.x) - 2 * damping * w * seg.v) * dt;
+      seg.x += seg.v * dt;
+      seg.sv += (ws * ws * (seg.scaleTarget - seg.scale) - 2 * 0.62 * ws * seg.sv) * dt;
+      seg.scale += seg.sv * dt;
+    }
+    const resting = Math.abs(seg.target - seg.x) < 0.05 && Math.abs(seg.v) < 2
+      && Math.abs(seg.scaleTarget - seg.scale) < 0.001 && Math.abs(seg.sv) < 0.01;
+    if (resting) {
+      seg.x = seg.target; seg.v = 0; seg.scale = seg.scaleTarget; seg.sv = 0;
+    }
+    paint();
+    // At rest with no finger down, the loop stops: no frames, no CPU.
+    seg.raf = resting && !seg.drag ? 0 : requestAnimationFrame(frame);
+  }
+  function kick() {
+    if (reduced.matches) {
+      seg.x = seg.target; seg.v = 0; seg.scale = 1; seg.sv = 0;
+      paint();
+      return;
+    }
+    if (!seg.raf) {
+      seg.gaps = [];
+      seg.stretch = 0;
+      seg.last = performance.now();
+      seg.raf = requestAnimationFrame(frame);
+    }
+  }
+  function placeThumb(index, instant) {
+    seg.target = seg.lefts[index] || 0;
+    if (instant || !seg.placed) {
+      if (seg.raf) { cancelAnimationFrame(seg.raf); seg.raf = 0; }
+      seg.x = seg.target; seg.v = 0; seg.scale = seg.scaleTarget; seg.sv = 0;
+      seg.placed = true;
+      paint();
+      thumb.classList.add("ready");
+      return;
+    }
+    // Already there and still: nothing to animate.
+    if (!seg.raf && seg.x === seg.target && seg.v === 0 && seg.scale === seg.scaleTarget) return;
+    kick();
+  }
+  // Picking a mode moves the glass at once; the browser then confirms the switch. If it
+  // doesn't (Windows Hello said no, say), the glass springs back.
+  function choose(index) {
+    placeThumb(index);
+    const mode = segments[index].dataset.mode;
+    if (!state || mode === state.mode) {
+      seg.pending = null;
+      return;
+    }
+    seg.pending = mode;
+    seg.pendingAt = performance.now();
+    clearTimeout(seg.pendingTimer);
+    seg.pendingTimer = setTimeout(settlePending, 900);
+    send({ cmd: "switch_mode", mode });
+  }
+  function waitingForHello() {
+    return !!(state && state.notice && /Windows Hello/.test(state.notice.text) && /^Confirm/.test(state.notice.text));
+  }
+  function settlePending() {
+    if (!seg.pending || !state) return;
+    if (state.mode === seg.pending) { seg.pending = null; return; }
+    if (waitingForHello()) {
+      clearTimeout(seg.pendingTimer);
+      seg.pendingTimer = setTimeout(settlePending, 900);
+      return;
+    }
+    if (performance.now() - seg.pendingAt < 800) return;
+    seg.pending = null;
+    if (!seg.drag) placeThumb(indexOf(state.mode));
+  }
+  segments.forEach((b) => { b._labels = [b.querySelector(".off"), b.querySelector(".on")]; });
+
+  const rubber = (over, limit) => (over * limit * 0.55) / (limit + 0.55 * Math.abs(over));
+  modesEl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !seg.placed) return;
+    modesEl.setPointerCapture(e.pointerId);
+    const rect = modesEl.getBoundingClientRect();
+    const onThumb = Math.abs(e.clientX - (rect.left + seg.x + seg.width / 2)) < seg.width / 2;
+    seg.drag = { id: e.pointerId, startX: e.clientX, from: seg.x, onThumb, moved: false };
+    if (onThumb) {
+      seg.scaleTarget = 1.1;
+      thumb.classList.add("lens");
+    }
+    kick();
+  });
+  modesEl.addEventListener("pointermove", (e) => {
+    const drag = seg.drag;
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.startX;
+    if (!drag.moved && Math.abs(dx) > 3 && drag.onThumb) drag.moved = true;
+    if (!drag.moved) return;
+    const min = seg.lefts[0], max = seg.lefts[seg.lefts.length - 1];
+    let x = drag.from + dx;
+    if (x < min) x = min - rubber(min - x, seg.width);
+    if (x > max) x = max + rubber(x - max, seg.width);
+    seg.target = x;
+    kick();
+  });
+  function release(e, pick) {
+    const drag = seg.drag;
+    if (!drag || e.pointerId !== drag.id) return;
+    seg.drag = null;
+    seg.scaleTarget = 1;
+    thumb.classList.remove("lens");
+    if (!pick) { placeThumb(indexOf(seg.pending || (state ? state.mode : "everyday"))); return; }
+    if (drag.moved) {
+      // Carry the throw: aim where the motion was heading, not just where it let go.
+      choose(nearest(seg.x + seg.v * 0.08));
+    } else {
+      const rect = modesEl.getBoundingClientRect();
+      choose(nearest(e.clientX - rect.left - seg.width / 2));
+    }
+  }
+  modesEl.addEventListener("pointerup", (e) => release(e, true));
+  modesEl.addEventListener("pointercancel", (e) => release(e, false));
+  // Keyboard: Space or Enter on a segment picks it; arrow keys move along.
+  segments.forEach((b, i) => b.addEventListener("click", (e) => { if (e.detail === 0) choose(i); }));
+  modesEl.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const from = Math.max(0, segments.indexOf(document.activeElement));
+    const next = Math.max(0, Math.min(segments.length - 1, from + (e.key === "ArrowRight" ? 1 : -1)));
+    segments[next].focus();
+    choose(next);
+  });
+
+  // ---------- Address field ----------
+  const lockIcon = '<svg width="10" height="12" viewBox="0 0 10 12"><rect x="1" y="5" width="8" height="6" rx="1.4" fill="currentColor" stroke="none"/><path d="M2.8 5V3.6a2.2 2.2 0 0 1 4.4 0V5" stroke-width="1.5"/></svg>';
+  function hostOf(text) {
+    try {
+      return new URL(text).hostname.replace(/^www\./, "") || null;
+    } catch {
+      return null;
+    }
+  }
+  function drawField() {
+    const scheme = state.address.split(":")[0];
+    const host = scheme === "https" || scheme === "http" ? hostOf(state.address) : null;
+    field.classList.toggle("idle", !editing && !!host);
+    field.classList.toggle("loading", !!state.loading);
+    const site = $("site");
+    site.classList.toggle("insecure", scheme === "http");
+    if (site.dataset.kind !== scheme) {
+      site.dataset.kind = scheme;
+      if (scheme === "https") {
+        site.innerHTML = lockIcon;
+        field.title = "Connection is encrypted";
+      } else if (scheme === "http") {
+        site.textContent = "Not Secure";
+        field.title = "This page isn't encrypted. Don't type passwords or card details here.";
+      } else {
+        site.textContent = "";
+        field.title = "";
+      }
+    }
+    const hostEl = $("host");
+    if (hostEl.textContent !== (host || "")) hostEl.textContent = host || "";
+  }
+
   function render() {
     renderTabs();
-    $("bar").classList.toggle("loading", !!state.loading);
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
     if (state.activeId !== shownTab) {
@@ -437,20 +831,7 @@
     } else if (!editing) {
       address.value = state.address;
     }
-    // What the field says about the connection: a lock for https, a warning for http.
-    const site = $("site");
-    const lock = '<svg width="11" height="12" viewBox="0 0 11 12"><rect x="1.5" y="5.5" width="8" height="5.5" rx="1"/><path d="M3.3 5.5V3.8a2.2 2.2 0 0 1 4.4 0v1.7"/></svg>';
-    const scheme = editing ? "" : state.address.split(":")[0];
-    site.hidden = scheme !== "https" && scheme !== "http";
-    site.classList.toggle("insecure", scheme === "http");
-    if (scheme === "https" && site.dataset.kind !== "https") {
-      site.innerHTML = lock;
-      site.title = "Connection is encrypted";
-    } else if (scheme === "http" && site.dataset.kind !== "http") {
-      site.textContent = "Not secure";
-      site.title = "This page isn't encrypted. Don't type passwords or card details here.";
-    }
-    site.dataset.kind = scheme;
+    drawField();
     const star = $("star");
     star.hidden = state.bookmarked === null || state.bookmarked === undefined || editing;
     star.classList.toggle("on", state.bookmarked === true);
@@ -464,20 +845,24 @@
     document.body.classList.toggle("maximized", !!state.maximized);
     document.body.classList.toggle("inactive", state.windowActive === false);
     $("w-max").title = state.maximized ? "Restore" : "Maximize";
-    for (const button of $("modes").children) {
+    for (const button of segments) {
       const mode = button.dataset.mode;
-      button.classList.toggle("on", mode === state.mode);
+      button.classList.toggle("current", mode === state.mode);
       button.classList.toggle("open", state.openModes.includes(mode));
-      button.setAttribute("aria-selected", mode === state.mode ? "true" : "false");
+      button.setAttribute("aria-checked", mode === state.mode ? "true" : "false");
     }
+
     const notice = state.notice;
-    $("notice").hidden = !notice;
+    const noticeEl = $("notice");
+    const shown = !noticeEl.hidden;
+    noticeEl.hidden = !notice;
     if (notice) {
       $("notice-text").textContent = notice.text;
       $("notice-text").title = notice.text;
       const open = $("notice-open");
       open.hidden = !(notice.url && notice.action);
-      open.textContent = notice.action === "open_anyway" ? "Open anyway" : "Open in Everyday";
+      open.textContent = notice.action === "open_anyway" ? "Open Anyway" : "Open in Everyday";
+      if (!shown && drawn) animate(noticeEl, [{ opacity: 0, transform: "scale(.92)" }, { opacity: 1, transform: "none" }], "bouncy");
     }
     const focus = $("focus");
     focus.hidden = state.mode !== "focus";
@@ -490,9 +875,17 @@
       $("focus-button").textContent = "Start";
       $("focus-button").dataset.cmd = "start_focus";
     }
+
+    // The notice and timer change how wide the field is, but the mode control sits at
+    // the end, so its own geometry only changes with the window. Measure, then move.
+    measure();
+    if (seg.pending) settlePending();
+    if (!seg.drag && !seg.pending) placeThumb(indexOf(state.mode), !drawn);
+    drawn = true;
   }
 
-  // Suggestions as you type. `typed` is what was typed, without the part filled in after it.
+  // ---------- Suggestions as you type ----------
+  // `typed` is what was typed, without the part filled in after it.
   const rowsEl = $("rows"), suggestEl = $("suggest");
   let typed = "", rows = [], sel = -1, deleting = false, sentHeight = 0;
   const icons = {
@@ -501,6 +894,7 @@
     history: '<svg width="16" height="16" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/></svg>',
     bookmark: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>',
   };
+  const heads = { bookmark: "Bookmarks", history: "History", search: "Search Suggestions" };
   function sendHeight() {
     const height = suggestEl.hidden ? 0 : Math.ceil(suggestEl.getBoundingClientRect().height);
     if (height !== sentHeight) {
@@ -509,17 +903,28 @@
     }
   }
   function renderSuggest() {
+    const wasHidden = suggestEl.hidden;
     rowsEl.textContent = "";
     suggestEl.hidden = !editing || rows.length === 0;
     if (!suggestEl.hidden) {
-      const field = $("field");
       rowsEl.style.marginLeft = (field.offsetLeft - 4) + "px";
       rowsEl.style.width = (field.offsetWidth + 8) + "px";
       const lower = typed.trim().toLowerCase();
+      let lastHead = null;
       rows.forEach((row, index) => {
+        // The first row is what was typed; the rest are grouped under a quiet heading.
+        const head = index === 0 ? null : heads[row.kind] || null;
+        if (head && head !== lastHead) {
+          const h = document.createElement("div");
+          h.className = "head";
+          h.textContent = head;
+          rowsEl.append(h);
+        }
+        if (index > 0) lastHead = head;
         const el = document.createElement("div");
         el.className = "row" + (index === sel ? " sel" : "");
         el.setAttribute("role", "option");
+        el.setAttribute("aria-selected", index === sel ? "true" : "false");
         el.innerHTML = icons[row.kind] || icons.search;
         const text = document.createElement("span");
         text.className = "text";
@@ -542,6 +947,7 @@
         el.addEventListener("click", () => go(row.text));
         rowsEl.append(el);
       });
+      if (wasHidden) animate(rowsEl, [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }]);
     }
     sendHeight();
   }
@@ -564,7 +970,11 @@
     if (typed.trim()) send({ cmd: "suggest", text: typed });
     else closeSuggest();
   });
-  window.addEventListener("resize", () => { if (!suggestEl.hidden) renderSuggest(); });
+  window.addEventListener("resize", () => {
+    measure();
+    if (seg.placed && state && !seg.drag) placeThumb(indexOf(seg.pending || state.mode), true);
+    if (!suggestEl.hidden) renderSuggest();
+  });
 
   window.ui = {
     update(next) { state = next; render(); },
@@ -580,6 +990,16 @@
       rows = found.items || [];
       if (sel >= rows.length) sel = -1;
       renderSuggest();
+    },
+    // For the self-test: how the mode switch's glass last moved, and whether it rests.
+    probe() {
+      const gaps = seg.gaps.slice(1);
+      return {
+        mode: state && state.mode, x: seg.x, target: seg.target, running: !!seg.raf,
+        frames: gaps.length, stretch: seg.stretch,
+        worst: gaps.length ? Math.max(...gaps) : 0,
+        mean: gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : 0,
+      };
     },
     focusAddress(empty) {
       if (empty) {
@@ -641,9 +1061,7 @@
   $("reload").addEventListener("click", () => send({ cmd: "reload" }));
   $("zoom").addEventListener("click", () => send({ cmd: "zoom_reset" }));
   $("star").addEventListener("click", () => send({ cmd: "toggle_bookmark" }));
-  for (const button of $("modes").children) {
-    button.addEventListener("click", () => send({ cmd: "switch_mode", mode: button.dataset.mode }));
-  }
+  $("star").addEventListener("mousedown", (e) => e.preventDefault());
   $("notice-open").addEventListener("click", () => {
     const notice = state && state.notice;
     if (notice && notice.url && notice.action) send({ cmd: notice.action, url: notice.url });

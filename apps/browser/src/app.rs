@@ -527,6 +527,8 @@ struct Running {
     suggest_height: u32,
     /// How many times the search engine sent suggestions (for the self-test).
     remote_answers: usize,
+    /// The interface's last answer to a self-test measurement.
+    probe: Option<String>,
     /// Windows' title bar is gone and the tab strip draws the window buttons.
     frameless: bool,
     /// The window has keyboard focus.
@@ -1538,6 +1540,7 @@ impl Running {
                     log::debug!("resizing the window: {error}");
                 }
             }
+            C::Probe { text } => self.probe = Some(text.chars().take(2000).collect()),
             C::SuggestHeight { height } => {
                 let height = height.min(560);
                 if height != self.suggest_height {
@@ -2019,6 +2022,7 @@ impl App {
             suggest_query: String::new(),
             suggest_height: 0,
             remote_answers: 0,
+            probe: None,
             frameless,
             window_active: true,
             rules,
