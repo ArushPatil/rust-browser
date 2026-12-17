@@ -1375,10 +1375,14 @@ impl SelfTest {
         if !super::LOW_MEMORY.load(Ordering::Relaxed) {
             return Progress::Fail("the browser didn't switch to its low-memory settings".into());
         }
-        let tree = platform::snapshot_process_tree()
-            .map(|s| s.processes.len())
-            .unwrap_or(0);
+        let snapshot = platform::snapshot_process_tree().ok();
+        let tree = snapshot.as_ref().map_or(0, |s| s.processes.len());
         let capped = status.capped_processes.unwrap_or(0) as usize;
+        // A process starting or ending can be counted by one reading and not the other,
+        // so give the two counts up to 10 s to agree before calling it a fail.
+        if capped < tree && !self.after(10) {
+            return Progress::Wait;
+        }
         let used = status
             .capped_used_bytes
             .map_or("unknown".to_owned(), |b| format!("{} MiB", Self::mib(b)));
@@ -1387,7 +1391,13 @@ impl SelfTest {
             Self::mib(cap)
         );
         if capped < tree {
-            return Progress::Fail(detail);
+            let names: Vec<String> = snapshot
+                .map(|s| s.processes.into_iter().map(|p| p.name).collect())
+                .unwrap_or_default();
+            return Progress::Fail(format!(
+                "{detail}; the browser's processes: {}",
+                names.join(", ")
+            ));
         }
         Progress::Pass(detail)
     }
