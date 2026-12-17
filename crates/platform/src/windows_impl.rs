@@ -169,3 +169,82 @@ pub(crate) fn clear_clipboard() -> bool {
         emptied
     }
 }
+
+pub(crate) fn hide_from_capture(window: isize, hide: bool) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WDA_NONE,
+    };
+    let hwnd = HWND(window as *mut core::ffi::c_void);
+    // SAFETY: `window` is a live top-level window of this process.
+    unsafe {
+        if !hide {
+            return SetWindowDisplayAffinity(hwnd, WDA_NONE).is_ok();
+        }
+        // Windows 10 2004 and later leave the window out entirely; older versions can
+        // only black it out.
+        SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok()
+            || SetWindowDisplayAffinity(hwnd, WDA_MONITOR).is_ok()
+    }
+}
+
+pub(crate) fn verify_user(
+    window: isize,
+    message: &str,
+    done: Box<dyn FnOnce(crate::Verification) + Send>,
+) {
+    use crate::Verification;
+    use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
+    use windows::core::HSTRING;
+    use windows_future::IAsyncOperation;
+
+    let start = || -> windows::core::Result<IAsyncOperation<UserConsentVerificationResult>> {
+        let interop = windows::core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
+        // SAFETY: `window` is a live top-level window of this process; the prompt is
+        // shown over it.
+        unsafe {
+            interop.RequestVerificationForWindowAsync(
+                HWND(window as *mut core::ffi::c_void),
+                &HSTRING::from(message),
+            )
+        }
+    };
+    let operation = match start() {
+        Ok(operation) => operation,
+        Err(error) => {
+            log::warn!("Windows Hello: {error}");
+            done(Verification::NotSetUp);
+            return;
+        }
+    };
+    let done = std::sync::Mutex::new(Some(done));
+    let answer = move |verification| {
+        if let Some(done) = done.lock().ok().and_then(|mut done| done.take()) {
+            done(verification);
+        }
+    };
+    let result = operation.when(move |result| {
+        let verification = match result {
+            Ok(UserConsentVerificationResult::Verified) => Verification::Verified,
+            Ok(
+                UserConsentVerificationResult::DeviceNotPresent
+                | UserConsentVerificationResult::NotConfiguredForUser
+                | UserConsentVerificationResult::DisabledByPolicy,
+            ) => Verification::NotSetUp,
+            Ok(other) => {
+                log::info!("Windows Hello answered {}", other.0);
+                Verification::NotConfirmed
+            }
+            Err(error) => {
+                log::warn!("Windows Hello: {error}");
+                Verification::NotConfirmed
+            }
+        };
+        answer(verification);
+    });
+    if let Err(error) = result {
+        log::warn!("Windows Hello: {error}");
+    }
+}

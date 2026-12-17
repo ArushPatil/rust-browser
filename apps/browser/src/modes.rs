@@ -402,6 +402,44 @@ pub fn wipe_leftovers() {
     }
 }
 
+/// Whether Bank mode asks for Windows Hello before it opens. Set with
+/// `RUST_BROWSER_BANK_HELLO`: `ask` (the default on Windows) asks, and opens Bank mode
+/// anyway when Windows Hello isn't set up on the PC; `require` keeps Bank mode shut until
+/// Windows Hello is set up; `off` never asks (the default elsewhere, which has no Hello).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BankLock {
+    Ask,
+    Require,
+    Off,
+}
+
+impl BankLock {
+    pub fn parse(text: &str) -> Option<BankLock> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "ask" | "on" | "yes" => Some(BankLock::Ask),
+            "require" | "required" | "always" => Some(BankLock::Require),
+            "off" | "no" | "never" => Some(BankLock::Off),
+            _ => None,
+        }
+    }
+
+    pub fn from_env() -> BankLock {
+        let default = if cfg!(windows) {
+            BankLock::Ask
+        } else {
+            BankLock::Off
+        };
+        std::env::var("RUST_BROWSER_BANK_HELLO")
+            .ok()
+            .and_then(|text| BankLock::parse(&text))
+            .unwrap_or(default)
+    }
+}
+
+/// How long Bank mode stays unlocked while another mode is showing.
+pub const BANK_UNLOCK_AWAY: Duration = Duration::from_secs(5 * 60);
+
 /// Watches the clipboard while Bank mode is in use and empties it 30 seconds after a
 /// copy, when Bank mode closes or is left, and when the browser quits. Only on Windows
 /// for now; elsewhere the clipboard can't be watched and this does nothing.
@@ -466,6 +504,14 @@ impl ClipboardGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bank_lock_settings_read() {
+        assert_eq!(BankLock::parse("Require"), Some(BankLock::Require));
+        assert_eq!(BankLock::parse(" off "), Some(BankLock::Off));
+        assert_eq!(BankLock::parse("ask"), Some(BankLock::Ask));
+        assert_eq!(BankLock::parse("maybe"), None);
+    }
 
     fn rules() -> Rules {
         Rules {

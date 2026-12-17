@@ -153,6 +153,44 @@ pub fn clear_clipboard() -> bool {
     }
 }
 
+/// Keeps a window out of screenshots, screen recordings and screen sharing (it shows as
+/// black), or lets it back in. `window` is the native handle (an `HWND` on Windows).
+/// Returns whether it worked; only Windows can do this for now.
+pub fn hide_from_capture(window: isize, hide: bool) -> bool {
+    #[cfg(windows)]
+    {
+        windows_impl::hide_from_capture(window, hide)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, hide);
+        false
+    }
+}
+
+/// How asking the user to confirm it's them (Windows Hello) went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verification {
+    Verified,
+    /// No Windows Hello on this machine or for this user, or a policy turns it off.
+    NotSetUp,
+    /// Cancelled, too many tries, the device busy, or an error.
+    NotConfirmed,
+}
+
+/// Asks the user to confirm it's them with Windows Hello (face, fingerprint or PIN), over
+/// `window`. `done` runs once with the answer, on another thread. Off Windows it answers
+/// [`Verification::NotSetUp`] at once.
+pub fn verify_user(window: isize, message: &str, done: Box<dyn FnOnce(Verification) + Send>) {
+    #[cfg(windows)]
+    windows_impl::verify_user(window, message, done);
+    #[cfg(not(windows))]
+    {
+        let _ = (window, message);
+        done(Verification::NotSetUp);
+    }
+}
+
 /// Where the browser keeps its profile and log: `%LOCALAPPDATA%\RustBrowser` on
 /// Windows, `~/Library/Application Support/RustBrowser` on macOS,
 /// `$XDG_DATA_HOME/rust-browser` (or `~/.local/share/rust-browser`) elsewhere.

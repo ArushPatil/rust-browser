@@ -76,6 +76,24 @@ before WebView2 loads it; the rules live in `crates/site-guard` (pure Rust, test
   payment widgets) and the page's own requests aren't, so card payments keep working;
   the ad blocker still filters requests.
 
+## Stage 3: Windows protection for Bank mode
+
+- **Screen capture**: while Bank mode is showing, the window gets
+  `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` (`platform::hide_from_capture`), so
+  screenshots, the Snipping Tool, screen recorders and screen sharing in Teams, Zoom or
+  AnyDesk see nothing there (Windows 10 2004 or later; older Windows falls back to
+  `WDA_MONITOR`, which shows black). It goes back to normal when another mode shows.
+  WebView2 draws in child windows of the main window, which the setting covers; this
+  needs checking on a real PC.
+- **Windows Hello**: opening Bank mode asks Windows Hello (face, fingerprint or PIN)
+  through `IUserConsentVerifierInterop::RequestVerificationForWindowAsync`
+  (`platform::verify_user`). The answer comes back on another thread and wakes the
+  window. Bank mode stays unlocked while it is open and for 5 minutes after you switch
+  away; after that, or once it closes, it asks again. `RUST_BROWSER_BANK_HELLO`: `ask`
+  (default: when Hello isn't set up, Bank opens with a notice), `require` (Bank stays
+  shut until Hello is set up), `off`. Stage 4's policy file will carry this setting.
+- macOS has neither: Bank mode opens without asking and can be captured.
+
 ### Edge diagnostic data
 
 Every mode starts WebView2 with `--disable-domain-reliability --no-pings`; Bank and Private
@@ -143,8 +161,12 @@ they are in git history (commit 71aedab and earlier) if ever needed.
   the whole workspace. CI builds and tests on real Windows and macOS.
 - Not run yet on a real Windows desktop. Nothing in this round has been seen on screen.
 
-## What to test on Windows (round 5 stages 1 and 2 first)
+## What to test on Windows (round 5 stages 1 to 3 first)
 
+00. Bank protection: open Bank mode (Windows Hello asks; cancel it and Bank stays shut,
+    confirm and it opens). Take a screenshot with Win+Shift+S and share the screen in a
+    Teams or Zoom call: Bank's window should be missing or black, other modes normal.
+    Switch to Everyday and back within 5 minutes (no prompt), after 5 minutes (prompt).
 0. Traffic check: open `hdfcbnak.com` and `kotak-netbanking.com` (stopped, "Open anyway"
    works), `http://www.kotak.com` (loads as https), and in Bank mode `http://` anything.
 

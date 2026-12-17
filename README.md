@@ -64,6 +64,7 @@ unused; it reloads when picked. Closing a tab ends its renderer process. Details
 | `RUST_BROWSER_BANK_SITES` | none | more sites Bank mode may open, comma-separated (each covers its subdomains) |
 | `RUST_BROWSER_FOCUS_BLOCK` | none | more sites Focus blocks, comma-separated |
 | `RUST_BROWSER_FOCUS_MINUTES` | 50 | how long a Focus session blocks them |
+| `RUST_BROWSER_BANK_HELLO` | ask | Windows Hello before Bank mode: `ask`, `require` or `off` |
 | `RUST_LOG` | info | log detail; a Windows release build logs to `%LOCALAPPDATA%\RustBrowser\browser.log` |
 
 Ads and trackers are blocked with Brave's adblock-rust and the EasyList and EasyPrivacy

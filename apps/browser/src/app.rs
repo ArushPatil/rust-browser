@@ -24,7 +24,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
-use crate::modes::{self, Block, ClipboardGuard, Mode, Rules};
+use crate::modes::{self, BANK_UNLOCK_AWAY, BankLock, Block, ClipboardGuard, Mode, Rules};
 use crate::tabs::{Tabs, zoom_step};
 use crate::{address, ui};
 
@@ -246,11 +246,43 @@ impl Space {
     }
 }
 
+/// Windows Hello in front of Bank mode.
+struct BankGate {
+    lock: BankLock,
+    /// An answer from Windows Hello, put here by its callback on another thread.
+    answer: Arc<Mutex<Option<platform::Verification>>>,
+    /// Windows Hello is asking now.
+    asking: bool,
+    /// When Bank mode was last left for another mode, while it stays open.
+    left_at: Option<Instant>,
+}
+
+impl BankGate {
+    fn new() -> BankGate {
+        BankGate {
+            lock: BankLock::from_env(),
+            answer: Arc::default(),
+            asking: false,
+            left_at: None,
+        }
+    }
+}
+
+/// The window's native handle (an `HWND` on Windows), or 0.
+fn native_handle(window: &Window) -> isize {
+    match window.window_handle().map(|handle| handle.as_raw()) {
+        #[cfg(windows)]
+        Ok(winit::raw_window_handle::RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+        _ => 0,
+    }
+}
+
 struct Running {
     /// The ad blocker.
     filter: Rc<RefCell<content_filter::Filter>>,
     rules: Rc<Rules>,
     clipboard: ClipboardGuard,
+    bank_gate: BankGate,
     // Field order matters: tabs share the interface's browser process, and both drop
     // before the window they draw into.
     /// The mode showing.
@@ -488,6 +520,8 @@ impl Running {
         self.space.system.set_visible(false);
         if self.space.mode == Mode::Bank {
             self.clipboard.clear_now();
+            self.bank_gate.left_at = Some(Instant::now());
+            platform::hide_from_capture(native_handle(&self.main), false);
         }
         self.notice = None;
     }
@@ -498,7 +532,13 @@ impl Running {
         self.space.system.set_bounds(page);
         self.space.system.set_visible(!self.occluded);
         match self.space.mode {
-            Mode::Bank => self.clipboard.watch(),
+            Mode::Bank => {
+                self.clipboard.watch();
+                self.bank_gate.left_at = None;
+                if !platform::hide_from_capture(native_handle(&self.main), true) && cfg!(windows) {
+                    log::warn!("couldn't hide Bank mode from screen capture");
+                }
+            }
             Mode::Focus => self.rules.start_focus(),
             _ => {}
         }
@@ -510,8 +550,101 @@ impl Running {
         self.shown = None;
     }
 
-    /// Shows another mode, opening it if it isn't open.
+    /// Shows another mode, opening it if it isn't open. Bank mode asks for Windows Hello
+    /// first, unless it is open and was left less than five minutes ago.
     fn switch_mode(&mut self, mode: Mode) {
+        if mode == self.space.mode {
+            return;
+        }
+        if mode == Mode::Bank && self.bank_needs_unlock() {
+            self.ask_windows_hello();
+            return;
+        }
+        self.open_mode(mode);
+    }
+
+    fn bank_needs_unlock(&self) -> bool {
+        if self.bank_gate.lock == BankLock::Off {
+            return false;
+        }
+        let open = self.parked.iter().any(|space| space.mode == Mode::Bank);
+        let recent = self
+            .bank_gate
+            .left_at
+            .is_some_and(|left| left.elapsed() < BANK_UNLOCK_AWAY);
+        !(open && recent)
+    }
+
+    fn ask_windows_hello(&mut self) {
+        if self.bank_gate.asking {
+            return;
+        }
+        self.bank_gate.asking = true;
+        self.notice = Some(ui::Notice {
+            text: "Confirm it's you with Windows Hello to open Bank mode.".into(),
+            url: None,
+            action: None,
+        });
+        let answer = self.bank_gate.answer.clone();
+        let waker = self.waker.clone();
+        platform::verify_user(
+            native_handle(&self.main),
+            "Open Bank mode in Rust Browser",
+            Box::new(move |verification| {
+                if let Ok(mut slot) = answer.lock() {
+                    *slot = Some(verification);
+                }
+                waker();
+            }),
+        );
+    }
+
+    /// Acts on Windows Hello's answer, once it comes.
+    fn check_windows_hello(&mut self) {
+        let answer = self
+            .bank_gate
+            .answer
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        let Some(answer) = answer else { return };
+        self.bank_gate.asking = false;
+        self.notice = None;
+        use platform::Verification as V;
+        match (answer, self.bank_gate.lock) {
+            (V::Verified, _) => self.open_mode(Mode::Bank),
+            (V::NotSetUp, BankLock::Require) => {
+                self.notice = Some(ui::Notice {
+                    text: "Bank mode needs Windows Hello, which isn't set up on this PC. \
+                           Set it up in Settings, Accounts, Sign-in options."
+                        .into(),
+                    url: None,
+                    action: None,
+                });
+            }
+            (V::NotSetUp, _) => {
+                self.open_mode(Mode::Bank);
+                self.notice = Some(ui::Notice {
+                    text: "Windows Hello isn't set up on this PC, so Bank mode opened \
+                           without it."
+                        .into(),
+                    url: None,
+                    action: None,
+                });
+            }
+            (V::NotConfirmed, _) => {
+                self.notice = Some(ui::Notice {
+                    text: "Bank mode stayed locked because Windows Hello didn't confirm \
+                           it was you."
+                        .into(),
+                    url: None,
+                    action: None,
+                });
+            }
+        }
+    }
+
+    fn open_mode(&mut self, mode: Mode) {
         if mode == self.space.mode {
             return;
         }
@@ -945,6 +1078,7 @@ impl App {
             filter,
             rules,
             clipboard: ClipboardGuard::default(),
+            bank_gate: BankGate::new(),
             space: everyday,
             parked: Vec::new(),
             chrome,
@@ -972,6 +1106,7 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        running.check_windows_hello();
         running.pump();
         loop {
             let next = running.commands.borrow_mut().pop_front();
