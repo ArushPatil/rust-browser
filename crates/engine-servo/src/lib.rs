@@ -85,6 +85,164 @@ struct Shared {
     scripts: RefCell<Vec<(WebView, String)>>,
     /// Pages to look for ad boxes on, with what to do with the classes and ids found.
     collects: RefCell<Vec<(WebView, CollectCallback)>>,
+    /// A right-click menu or dropdown a page asked for, waiting for the shell to show it.
+    menu: RefCell<Option<PageMenu>>,
+}
+
+/// One line of a [`PageMenu`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuEntry {
+    /// Something to choose. `checked` marks a dropdown's current choice.
+    Item {
+        label: String,
+        enabled: bool,
+        checked: bool,
+    },
+    /// A heading that can't be chosen (a dropdown's option group).
+    Heading(String),
+    Separator,
+}
+
+enum MenuKind {
+    Context(servo::ContextMenu, Vec<servo::ContextMenuAction>),
+    Select(servo::SelectElement, Vec<usize>),
+}
+
+/// A menu a Servo page asked for: the right-click menu, or a `<select>` dropdown. The shell
+/// shows `entries` as a native menu, then calls [`PageMenu::choose`] with the index of the
+/// chosen item (counting only [`MenuEntry::Item`]s) or [`PageMenu::dismiss`]. Servo carries
+/// out the choice itself: going back, copying a link, opening it in a new tab and so on.
+pub struct PageMenu {
+    pub entries: Vec<MenuEntry>,
+    kind: MenuKind,
+}
+
+impl PageMenu {
+    /// True for the right-click menu, where the shell may add items of its own.
+    pub fn is_context_menu(&self) -> bool {
+        matches!(self.kind, MenuKind::Context(..))
+    }
+
+    /// The link the menu was opened on, if any.
+    pub fn link(&self) -> Option<String> {
+        match &self.kind {
+            MenuKind::Context(menu, _) => menu.element_info().link_url.as_ref().map(Url::to_string),
+            MenuKind::Select(..) => None,
+        }
+    }
+
+    /// Carries out the `index`th item.
+    pub fn choose(self, index: usize) {
+        match self.kind {
+            MenuKind::Context(menu, actions) => match actions.get(index) {
+                Some(action) => menu.select(*action),
+                None => menu.dismiss(),
+            },
+            MenuKind::Select(mut select, ids) => {
+                if let Some(id) = ids.get(index) {
+                    select.select(vec![*id]);
+                }
+                select.submit();
+            }
+        }
+    }
+
+    /// Closes the menu without choosing anything.
+    pub fn dismiss(self) {
+        match self.kind {
+            MenuKind::Context(menu, _) => menu.dismiss(),
+            // Submitting the unchanged choice is how a dropdown is closed.
+            MenuKind::Select(select, _) => select.submit(),
+        }
+    }
+
+    fn id(&self) -> servo::EmbedderControlId {
+        match &self.kind {
+            MenuKind::Context(menu, _) => menu.id(),
+            MenuKind::Select(select, _) => select.id(),
+        }
+    }
+
+    fn from_context(menu: servo::ContextMenu) -> Self {
+        use servo::{ContextMenuAction as A, ContextMenuItem};
+        let mut entries = Vec::new();
+        let mut actions = Vec::new();
+        for item in menu.items() {
+            match item {
+                ContextMenuItem::Item {
+                    label: _,
+                    action,
+                    enabled,
+                } => {
+                    let label = match action {
+                        A::GoBack => "Back",
+                        A::GoForward => "Forward",
+                        A::Reload => "Reload",
+                        A::CopyLink => "Copy link address",
+                        A::OpenLinkInNewWebView => "Open link in new tab",
+                        A::CopyImageLink => "Copy image address",
+                        A::OpenImageInNewView => "Open image in new tab",
+                        A::Cut => "Cut",
+                        A::Copy => "Copy",
+                        A::Paste => "Paste",
+                        A::SelectAll => "Select all",
+                    };
+                    entries.push(MenuEntry::Item {
+                        label: label.to_owned(),
+                        enabled: *enabled,
+                        checked: false,
+                    });
+                    actions.push(*action);
+                }
+                ContextMenuItem::Separator => {
+                    // No separator first, last or twice in a row.
+                    if entries
+                        .last()
+                        .is_some_and(|last| *last != MenuEntry::Separator)
+                    {
+                        entries.push(MenuEntry::Separator);
+                    }
+                }
+            }
+        }
+        if entries.last() == Some(&MenuEntry::Separator) {
+            entries.pop();
+        }
+        Self {
+            entries,
+            kind: MenuKind::Context(menu, actions),
+        }
+    }
+
+    fn from_select(select: servo::SelectElement) -> Self {
+        use servo::SelectElementOptionOrOptgroup as O;
+        let chosen = select.selected_options();
+        let mut entries = Vec::new();
+        let mut ids = Vec::new();
+        let mut add = |option: &servo::SelectElementOption, entries: &mut Vec<MenuEntry>| {
+            entries.push(MenuEntry::Item {
+                label: option.label.clone(),
+                enabled: !option.is_disabled,
+                checked: chosen.contains(&option.id),
+            });
+            ids.push(option.id);
+        };
+        for entry in select.options() {
+            match entry {
+                O::Option(option) => add(option, &mut entries),
+                O::Optgroup { label, options } => {
+                    entries.push(MenuEntry::Heading(label.clone()));
+                    for option in options {
+                        add(option, &mut entries);
+                    }
+                }
+            }
+        }
+        Self {
+            entries,
+            kind: MenuKind::Select(select, ids),
+        }
+    }
 }
 
 type CollectCallback = Box<dyn FnOnce(Result<JSValue, servo::JavaScriptEvaluationError>)>;
@@ -383,6 +541,29 @@ impl WebViewDelegate for Delegate {
         log::debug!(target: "page_console", "{level:?}: {message}");
     }
 
+    fn show_embedder_control(&self, _webview: WebView, control: servo::EmbedderControl) {
+        let menu = match control {
+            servo::EmbedderControl::ContextMenu(menu) => PageMenu::from_context(menu),
+            servo::EmbedderControl::SelectElement(select) if !select.allow_select_multiple() => {
+                PageMenu::from_select(select)
+            }
+            // Other controls (colour and file pickers, multi-selects, tooltips) aren't
+            // drawn yet; dropping them answers Servo with "nothing chosen".
+            _ => return,
+        };
+        if let Some(old) = self.shared.menu.borrow_mut().replace(menu) {
+            old.dismiss();
+        }
+        (self.redraw)();
+    }
+
+    fn hide_embedder_control(&self, _webview: WebView, control: servo::EmbedderControlId) {
+        let mut menu = self.shared.menu.borrow_mut();
+        if menu.as_ref().is_some_and(|menu| menu.id() == control) {
+            menu.take();
+        }
+    }
+
     fn notify_cursor_changed(&self, _webview: WebView, cursor: Cursor) {
         self.shared.cursor.set(Some(css_cursor(cursor)));
     }
@@ -612,6 +793,11 @@ impl ServoEngine {
         for (webview, done) in collects {
             webview.evaluate_javascript(content_filter::COLLECT_SCRIPT, done);
         }
+    }
+
+    /// Takes the right-click menu or dropdown a page is waiting on, if any.
+    pub fn take_menu(&self) -> Option<PageMenu> {
+        self.delegate.shared.menu.borrow_mut().take()
     }
 
     /// Turns on ad and tracker blocking for every page this engine shows.

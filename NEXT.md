@@ -54,9 +54,15 @@ Bugs from `handoff/BUGS.md` and the test notes:
   remembered for the session. weather.com is on the site list.
 - The engine button's tooltip says why a tab uses its engine.
 
+Right-click menu (done in round 3): pages now get a native menu (muda) on Windows and Mac
+with Back, Forward, Reload, Cut, Copy, Paste, Select all, and on links Open link in new tab
+and Copy link address, plus Open link / this page in the other engine. Servo builds the
+item list and carries out the action; the shell only draws it (`engine-servo` PageMenu,
+`apps/browser/src/menu.rs`). Single-choice `<select>` dropdowns open through the same menu.
+Multi-select lists and date/color pickers still do nothing.
+
 Still open:
 - Ctrl+F: Servo 0.9 has no find-in-page API.
-- Right-click menu: Servo sends a context menu request the shell doesn't draw yet.
 - `mask-image` icons show as squares: Servo's layout has no CSS masking yet.
 - Clicking an ad's close button navigated away: ads that are hidden can't be clicked, so
   check whether it still happens with blocking on.

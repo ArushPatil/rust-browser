@@ -20,5 +20,9 @@ serde_json.workspace = true
 url.workspace = true
 winit.workspace = true
 
+# Native right-click menus for Servo pages. Not on Linux, where it would pull in GTK.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+muda = { version = "0.17", default-features = false }
+
 [lints]
 workspace = true

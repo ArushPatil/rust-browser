@@ -7,6 +7,7 @@
 mod address;
 mod app;
 mod keys;
+mod menu;
 mod rules;
 mod tabs;
 mod ui;

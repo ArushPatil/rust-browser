@@ -174,7 +174,45 @@ impl Running {
                 self.servo_window.set_cursor(icon);
             }
         }
+        if let Some(menu) = self.servo.take_menu() {
+            self.show_page_menu(menu);
+        }
         self.hand_off_listed_sites();
+    }
+
+    /// Shows a Servo page's right-click menu or dropdown and carries out the choice. The
+    /// right-click menu also gets the browser's own items.
+    fn show_page_menu(&mut self, menu: engine_servo::PageMenu) {
+        let other = if cfg!(target_os = "macos") {
+            "Safari's engine"
+        } else {
+            "Edge"
+        };
+        let reopen = format!("Open this page in {other}");
+        let link = menu.link();
+        let link_label = format!("Open link in {other}");
+        let mut extras = Vec::new();
+        if menu.is_context_menu() {
+            if link.is_some() {
+                extras.push(link_label.as_str());
+            }
+            extras.push(reopen.as_str());
+        }
+        let picked = crate::menu::show(&self.servo_window, &menu.entries, &extras);
+        match picked {
+            crate::menu::Picked::Page(index) => menu.choose(index),
+            crate::menu::Picked::Extra(index) => {
+                menu.dismiss();
+                if extras.get(index) == Some(&reopen.as_str()) {
+                    self.commands
+                        .borrow_mut()
+                        .push_back(ui::Command::SwitchEngine);
+                } else if let Some(url) = link.as_deref().and_then(|link| Url::parse(link).ok()) {
+                    self.open_in(EngineKind::System, url);
+                }
+            }
+            crate::menu::Picked::Nothing => menu.dismiss(),
+        }
     }
 
     /// The engine a new page at `url` should open in, and why.
@@ -456,7 +494,16 @@ impl Running {
             None => (ui::new_tab_url(), Focus::EmptyAddress),
         };
         let (kind, route) = self.engine_for(&url);
-        match self.engine(kind).open_tab(&url) {
+        self.open_tab_with(kind, route, &url, focus);
+    }
+
+    /// Opens a link in a new tab in the engine the person picked from a menu.
+    fn open_in(&mut self, kind: EngineKind, url: Url) {
+        self.open_tab_with(kind, Route::ByHand, &url, Focus::Page);
+    }
+
+    fn open_tab_with(&mut self, kind: EngineKind, route: Route, url: &Url, focus: Focus) {
+        match self.engine(kind).open_tab(url) {
             Ok(engine_tab) => {
                 let id = self.tabs.add(kind, engine_tab, false);
                 if let Some(tab) = self.tabs.get_mut(id) {
