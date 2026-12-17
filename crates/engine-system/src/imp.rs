@@ -78,6 +78,25 @@ pub(crate) struct Shared {
     #[cfg(windows)]
     pub(crate) environment:
         RefCell<Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>>,
+    /// WebKit's settings for the view a page's new window is about to get; the view must
+    /// be built with them so the page and its pop-up can talk.
+    /// A sealed profile's cookies and storage, held in memory and shared by its tabs
+    /// only; gone when the engine is.
+    #[cfg(target_os = "macos")]
+    store: Option<objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>>,
+    #[cfg(target_os = "macos")]
+    opener_config: RefCell<Option<objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>>>,
+    /// Pop-up tab to the tab that first opened it. A pop-up's messages arrive at that
+    /// tab's handler, because WebKit gives the pop-up its opener's message channel.
+    #[cfg(target_os = "macos")]
+    opened_by: RefCell<HashMap<TabId, TabId>>,
+    /// Tabs whose page plays sound, which never sleep.
+    #[cfg(target_os = "macos")]
+    playing: RefCell<HashSet<TabId>>,
+    /// Tabs told to load an address that hasn't started yet. WKWebView reports the new
+    /// address the moment it's asked, before the browser's checks can stop it.
+    #[cfg(target_os = "macos")]
+    pending: RefCell<HashSet<TabId>>,
 }
 
 impl Shared {
@@ -129,6 +148,13 @@ fn build_tab(
         .with_on_page_load_handler(move |event, url| {
             let Some(shared) = load.upgrade() else { return };
             let started = matches!(event, PageLoadEvent::Started);
+            #[cfg(target_os = "macos")]
+            {
+                shared.pending.borrow_mut().remove(&tab);
+                if started {
+                    shared.playing.borrow_mut().remove(&tab);
+                }
+            }
             if let Some(info) = shared.info.borrow_mut().get_mut(&tab) {
                 info.load = Some(if started {
                     LoadState::Started
@@ -157,7 +183,7 @@ fn build_tab(
             }
             shared.wake();
         })
-        .with_new_window_req_handler(move |url, features| new_window(&popup, url, features))
+        .with_new_window_req_handler(move |url, features| new_window(&popup, tab, url, features))
         .with_navigation_handler(move |url| allow_navigation(&check, tab, url))
         .with_initialization_script(crate::profile::PRIVACY_SCRIPT)
         .with_incognito(shared.profile.in_private);
@@ -170,23 +196,37 @@ fn build_tab(
     }
     #[cfg(target_os = "macos")]
     {
-        use wry::WebViewBuilderExtDarwin;
-        // A sealed profile (Bank) keeps its own cookies and storage. WebKit's separate
-        // data stores need macOS 14; older systems fall back to the shared store.
-        if let Some(dir) = &shared.profile.data_dir {
+        use wry::{WebViewBuilderExtDarwin, WebViewBuilderExtMacos};
+        if let Some(config) = shared.opener_config.borrow_mut().take() {
+            // A page's new window: same storage and message channel as its opener.
+            builder = builder.with_webview_configuration(config);
+        } else if let Some(config) = sealed_config(shared) {
+            builder = builder.with_webview_configuration(config);
+        } else if let Some(dir) = &shared.profile.data_dir {
+            // A sealed profile kept on disk gets its own WebKit store (macOS 14 and later).
             builder = builder.with_data_store_identifier(crate::mac::store_id(dir));
         }
-        // WKWebView gives the window no key events while a page has focus, so pages
-        // report browser shortcuts (Cmd+T, Cmd+W, ...) through a small script.
-        let keys = Rc::downgrade(shared);
+        let messages = Rc::downgrade(shared);
+        let crashed = Rc::downgrade(shared);
         builder = builder
-            .with_initialization_script_for_main_only(crate::mac::KEY_SCRIPT, true)
+            .with_on_web_content_process_terminate_handler(move || {
+                // The page's WebKit process ended (a crash, or macOS reclaiming memory):
+                // the browser reloads it, or puts a hidden tab to sleep, as on Windows.
+                let Some(shared) = crashed.upgrade() else {
+                    return;
+                };
+                log::warn!("the page in {tab} stopped (its WebKit process ended)");
+                if let Some(info) = shared.info.borrow_mut().get_mut(&tab) {
+                    info.crashed = Some("its WebKit process ended".to_owned());
+                    info.load = None;
+                }
+                shared.playing.borrow_mut().remove(&tab);
+                shared.wake();
+            })
+            .with_initialization_script_for_main_only(crate::mac::PAGE_SCRIPT, true)
             .with_ipc_handler(move |request| {
-                if let Some(shared) = keys.upgrade()
-                    && let Some(shortcut) = crate::mac::shortcut_from_page(request.body())
-                {
-                    shared.shortcuts.borrow_mut().push(shortcut);
-                    shared.wake();
+                if let Some(shared) = messages.upgrade() {
+                    page_message(&shared, tab, &request.uri().to_string(), request.body());
                 }
             });
     }
@@ -239,17 +279,129 @@ fn allow_navigation(shared: &Weak<Shared>, tab: TabId, url: String) -> bool {
     }
 }
 
-/// A page asked for a new window. On Windows the new window becomes a tab of ours that
-/// keeps its link to the page that opened it, so sign-in popups (banks, "Sign in with
-/// Google") can report back. Elsewhere it opens as a plain new tab.
+/// The in-memory store a sealed profile's tabs share (Bank, Private): nothing reaches the
+/// disk, and the profile's tabs see each other's sign-ins but no other profile's.
+#[cfg(target_os = "macos")]
+fn sealed_store(
+    profile: &Profile,
+) -> Option<objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    // SAFETY: called on the main thread, as the marker shows.
+    profile
+        .in_private
+        .then(|| unsafe { objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(mtm) })
+}
+
+/// WebKit settings for a new tab of a sealed profile, pointing at its shared store.
+#[cfg(target_os = "macos")]
+fn sealed_config(
+    shared: &Shared,
+) -> Option<objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>> {
+    let store = shared.store.as_ref()?;
+    let mtm = objc2::MainThreadMarker::new()?;
+    // SAFETY: plain WebKit calls on the main thread, as the marker shows.
+    unsafe {
+        let config = objc2_web_kit::WKWebViewConfiguration::new(mtm);
+        config.setWebsiteDataStore(store);
+        Some(config)
+    }
+}
+
+/// A page's report from [`crate::mac::PAGE_SCRIPT`], arriving at `tab`'s handler from
+/// `tab` itself or from a pop-up it opened (`from` is the sending page's address).
+#[cfg(target_os = "macos")]
+fn page_message(shared: &Shared, tab: TabId, from: &str, body: &str) {
+    use crate::mac::PageMessage;
+    let Some(message) = crate::mac::page_message(body) else {
+        return;
+    };
+    // Which page sent it: `tab`, or the one of its pop-ups showing that address.
+    let sender = |popups_only: bool| {
+        let opened_by = shared.opened_by.borrow();
+        let info = shared.info.borrow();
+        let mut popups: Vec<TabId> = opened_by
+            .iter()
+            .filter(|&(_, root)| *root == tab)
+            .map(|(popup, _)| *popup)
+            .collect();
+        popups.sort();
+        let same = |t: &TabId| {
+            info.get(t)
+                .and_then(|i| i.url.as_deref())
+                .is_some_and(|url| url.trim_end_matches('/') == from.trim_end_matches('/'))
+        };
+        if let Some(popup) = popups.iter().rev().find(|t| same(t)) {
+            return Some(*popup);
+        }
+        if !popups_only && (popups.is_empty() || same(&tab)) {
+            return Some(tab);
+        }
+        // One pop-up and no match: it's the only page that can ask to close.
+        (popups_only && popups.len() == 1).then(|| popups[0])
+    };
+    match message {
+        PageMessage::Key(shortcut) => shared.shortcuts.borrow_mut().push(shortcut),
+        PageMessage::Sound(on) => {
+            let Some(page) = sender(false) else { return };
+            if on {
+                shared.playing.borrow_mut().insert(page);
+            } else {
+                shared.playing.borrow_mut().remove(&page);
+            }
+            return;
+        }
+        PageMessage::Close => {
+            let Some(popup) = sender(true) else {
+                log::info!("a page at {from} asked to close, but no pop-up shows it");
+                return;
+            };
+            shared.closed_by_page.borrow_mut().push(popup);
+        }
+    }
+    shared.wake();
+}
+
+/// A page asked for a new window. The new window becomes a tab of ours that keeps its
+/// link to the page that opened it, so sign-in popups (banks, "Sign in with Google") can
+/// report back. Where that can't be done it opens as a plain new tab.
 fn new_window(
     shared: &Weak<Shared>,
+    opener: TabId,
     url: String,
-    _features: NewWindowFeatures,
+    features: NewWindowFeatures,
 ) -> NewWindowResponse {
     let Some(shared) = shared.upgrade() else {
         return NewWindowResponse::Deny;
     };
+    #[cfg(not(target_os = "macos"))]
+    let _ = (opener, &features);
+    #[cfg(target_os = "macos")]
+    {
+        use wry::WebViewExtMacOS;
+        let root = shared
+            .opened_by
+            .borrow()
+            .get(&opener)
+            .copied()
+            .unwrap_or(opener);
+        *shared.opener_config.borrow_mut() = Some(features.opener.target_configuration.clone());
+        let tab = shared.allocate(&url);
+        let built = build_tab(&shared, tab, None, false);
+        shared.opener_config.borrow_mut().take();
+        match built {
+            Ok(webview) => {
+                let view = objc2::rc::Retained::into_super(webview.webview());
+                shared.opened_by.borrow_mut().insert(tab, root);
+                shared.adopted.borrow_mut().push((tab, webview));
+                shared.wake();
+                return NewWindowResponse::Create { webview: view };
+            }
+            Err(error) => {
+                log::warn!("making a tab for a page's new window: {error}");
+                shared.info.borrow_mut().remove(&tab);
+            }
+        }
+    }
     #[cfg(windows)]
     if shared.environment.borrow().is_some() {
         use wry::WebViewExtWindows;
@@ -335,6 +487,8 @@ impl SystemEngine {
         let environment = profile.data_dir.is_none().then(|| chrome.environment());
         let suspend_after = profile.suspend_after;
         let (script_tx, script_rx) = mpsc::channel();
+        #[cfg(target_os = "macos")]
+        let store = sealed_store(&profile);
         let shared = Rc::new(Shared {
             parent: Parent(parent),
             waker,
@@ -355,6 +509,16 @@ impl SystemEngine {
             profile,
             #[cfg(windows)]
             environment: RefCell::new(environment),
+            #[cfg(target_os = "macos")]
+            store,
+            #[cfg(target_os = "macos")]
+            opener_config: RefCell::default(),
+            #[cfg(target_os = "macos")]
+            opened_by: RefCell::default(),
+            #[cfg(target_os = "macos")]
+            playing: RefCell::default(),
+            #[cfg(target_os = "macos")]
+            pending: RefCell::default(),
         });
         Ok(Self {
             shared,
@@ -535,6 +699,8 @@ impl Engine for SystemEngine {
             }
         };
         self.webviews.insert(tab, webview);
+        #[cfg(target_os = "macos")]
+        self.shared.pending.borrow_mut().insert(tab);
         self.order.push_and_activate(tab);
         self.show_only(Some(tab));
         Ok(tab)
@@ -555,13 +721,22 @@ impl Engine for SystemEngine {
         }
         drop(webview);
         self.shared.info.borrow_mut().remove(&tab);
+        #[cfg(target_os = "macos")]
+        {
+            self.shared.opened_by.borrow_mut().remove(&tab);
+            self.shared.playing.borrow_mut().remove(&tab);
+            self.shared.pending.borrow_mut().remove(&tab);
+        }
         self.hidden_since.remove(&tab);
         self.suspended.remove(&tab);
         Ok(())
     }
 
     fn navigate(&mut self, tab: TabId, url: &Url) -> Result<(), EngineError> {
-        self.webview(tab)?.load_url(url.as_str()).map_err(backend)
+        self.webview(tab)?.load_url(url.as_str()).map_err(backend)?;
+        #[cfg(target_os = "macos")]
+        self.shared.pending.borrow_mut().insert(tab);
+        Ok(())
     }
 
     fn reload(&mut self, tab: TabId) -> Result<(), EngineError> {
@@ -609,9 +784,14 @@ impl Engine for SystemEngine {
     fn tab_info(&self, tab: TabId) -> Option<TabInfo> {
         let _call = crate::hang::EngineCall::enter("tab_info");
         let mut info = self.shared.info.borrow().get(&tab).cloned()?;
+        #[cfg(target_os = "macos")]
+        let pending = self.shared.pending.borrow().contains(&tab);
+        #[cfg(not(target_os = "macos"))]
+        let pending = false;
         if let Some(webview) = self.webviews.get(&tab) {
             if let Ok(url) = webview.url()
                 && !url.is_empty()
+                && !pending
             {
                 info.url = Some(url);
             }
@@ -671,11 +851,11 @@ impl Engine for SystemEngine {
         {
             crate::win::playing_audio(webview) == Some(false)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         {
-            // WebKit can't tell us whether the page plays sound, so never close its tabs.
+            // The page script reports sound; a tab that plays any stays awake.
             let _ = webview;
-            false
+            !self.shared.playing.borrow().contains(&tab)
         }
     }
 

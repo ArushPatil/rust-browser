@@ -300,7 +300,7 @@ fn responsible_pid(pid: i32) -> Option<i32> {
     lookup.map(|lookup| unsafe { lookup(pid) })
 }
 
-/// Our process, then every WebKit process macOS holds us responsible for.
+/// Our process, then every WebKit process working for it.
 pub fn snapshot_process_tree() -> Result<MemorySnapshot, String> {
     let own = std::process::id() as i32;
     let mut pids = vec![0i32; 4096];
@@ -313,9 +313,19 @@ pub fn snapshot_process_tree() -> Result<MemorySnapshot, String> {
     };
     pids.truncate(count.max(0) as usize);
     let mut processes = Vec::new();
+    // Opened from the Dock or Finder, Oxide is responsible for its WebKit processes.
+    // Started from a terminal, the terminal is responsible for both Oxide and them, so
+    // then only processes named as WebKit's count.
+    let ours = responsible_pid(own).unwrap_or(own);
     for pid in std::iter::once(own).chain(pids.into_iter().filter(|&pid| pid != own && pid > 0)) {
-        if pid != own && responsible_pid(pid) != Some(own) {
-            continue;
+        if pid != own {
+            let Some(owner) = responsible_pid(pid) else {
+                continue;
+            };
+            if owner != own && !(owner == ours && process_name(pid).starts_with("com.apple.WebKit"))
+            {
+                continue;
+            }
         }
         let Some((footprint, resident, cpu_ms)) = usage(pid) else {
             continue;

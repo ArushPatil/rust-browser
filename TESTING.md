@@ -8,6 +8,40 @@
 2. If Windows SmartScreen says "Windows protected your PC", choose More info, then Run
    anyway (the exe isn't code-signed yet).
 
+## Run it on a Mac
+
+1. Download `Oxide-mac.zip` from the repository's Releases page (the "Oxide test
+   build"). It runs on Apple silicon and Intel Macs with macOS 11 or later.
+2. Double-click the zip, then drag `Oxide.app` from the `Oxide` folder into
+   Applications.
+3. Open it. The app isn't notarized by Apple yet, so the first time macOS says it can't
+   check it. Open System Settings, Privacy & Security, scroll down and choose Open
+   Anyway next to the line about Oxide, then confirm. On macOS 14 and older,
+   Control-click the app and choose Open instead. You only do this once. (In Terminal,
+   `xattr -dr com.apple.quarantine /Applications/Oxide.app` does the same.)
+4. Oxide uses Safari's engine (WebKit), which every Mac already has, so nothing else
+   needs installing.
+
+What's different on the Mac:
+
+- Shortcuts use ⌘ in place of Ctrl, and Safari's ⌘[ and ⌘] go back and forward
+  (⇧⌘[ and ⇧⌘] switch tabs). ⌘Q quits, ⌘H hides, ⌘M minimizes, ⌃⌘F is full screen.
+- Bank mode asks for Touch ID (or your Mac's password) in place of Windows Hello, and
+  keeps its own cookies and storage on macOS 14 and later. On older macOS it shares
+  them with Everyday.
+- Bank mode asks macOS to keep its window out of screenshots and screen sharing. Older
+  capture tools honour that; some newer ones on macOS 15 may still see the window, so
+  please check with a screenshot (⇧⌘4, then Space, then click the window) and with a
+  call's screen share.
+- There's no find bar (⌘F) or print (⌘P) yet, and tabs sleep but don't suspend in
+  between, because WebKit has no suspend switch.
+- Files: the log is `~/Library/Application Support/Oxide/browser.log`; a whole-machine
+  policy goes in `/Library/Application Support/Oxide/policy.json`.
+
+To run the self-test on a Mac, open Terminal and run:
+
+    /Applications/Oxide.app/Contents/MacOS/oxide --self-test ~/Desktop/oxide-report.json
+
 ## Check it on your PC first (about 4 minutes)
 
 Open a terminal in the folder and run:

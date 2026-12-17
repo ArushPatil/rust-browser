@@ -847,7 +847,7 @@
     send({ cmd: "switch_mode", mode });
   }
   function waitingForHello() {
-    return !!(state && state.notice && /Windows Hello/.test(state.notice.text) && /^Confirm/.test(state.notice.text));
+    return !!(state && state.notice && /Windows Hello|Touch ID/.test(state.notice.text) && /^Confirm/.test(state.notice.text));
   }
   function settlePending() {
     if (!seg.pending || !state) return;
@@ -1280,7 +1280,13 @@
     fitNotice();
     fitHint();
     measure();
-    if (seg.placed && state && !seg.drag) placeThumb(indexOf(seg.pending || state.mode), true);
+    if (seg.placed && state && !seg.drag) {
+      // A resize mid-slide (the tab row coming or going as the mode changes) moves the
+      // goal; the glass keeps sliding to it rather than jumping.
+      const index = indexOf(seg.pending || state.mode);
+      if (seg.raf) seg.target = seg.lefts[index] || 0;
+      else placeThumb(index, true);
+    }
     if (!suggestEl.hidden) renderSuggest();
   });
 

@@ -59,7 +59,7 @@ fn main() -> Result<()> {
         log::error!("{error:#}");
         log::logger().flush();
         let mut text = format!("Oxide couldn't start or stopped with an error:\n\n{error:#}");
-        if format!("{error:#}").to_lowercase().contains("webview") {
+        if cfg!(windows) && format!("{error:#}").to_lowercase().contains("webview") {
             text.push_str(
                 "\n\nOxide needs the Microsoft Edge WebView2 Runtime, which Windows 10 \
                  and 11 usually include. If it's missing, install it from Microsoft's \

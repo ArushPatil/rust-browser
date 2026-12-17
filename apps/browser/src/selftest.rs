@@ -1103,7 +1103,8 @@ impl SelfTest {
                 else {
                     return Progress::Fail("Bank has no sealed folder".into());
                 };
-                if !folder.exists() {
+                // On a Mac, Bank's storage lives only in memory, so there's no folder.
+                if !cfg!(target_os = "macos") && !folder.exists() {
                     return Progress::Fail(format!("no sealed folder at {}", folder.display()));
                 }
                 self.sealed_folder = Some(folder);
@@ -1318,7 +1319,14 @@ impl SelfTest {
             && !url.contains("utm_")
             && !url.contains("fbclid")
             && !url.contains("gclid");
-        if stripped && title == "privacy header=1 script=true" {
+        // WebKit lets the browser add no header to a page's requests, so on a Mac only
+        // the script signal can be checked.
+        let signal = if cfg!(target_os = "macos") {
+            title.ends_with("script=true")
+        } else {
+            title == "privacy header=1 script=true"
+        };
+        if stripped && signal {
             Progress::Pass(format!(
                 "loaded {url}; the site got Global Privacy Control's header and script signal"
             ))

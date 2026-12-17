@@ -5,36 +5,74 @@
 use engine_api::Shortcut;
 use std::path::Path;
 
-/// First word of a key report from a page, so other messages are never read as keys.
-const KEY_TAG: &str = "oxide-key";
+/// First word of every report from a page, so other messages are never read as ours.
+const TAG: &str = "oxide";
 
-/// Runs in every page's top frame on macOS. A Command-key press the browser owns is
-/// reported to the browser and kept from the page; everything else is left alone.
-pub(crate) const KEY_SCRIPT: &str = r#"(() => {
-  const ours = /^([a-z0-9=+\-_\[\]{}]|Tab|PageUp|PageDown)$/i;
+/// Runs in every page's top frame on macOS, where wry gives us no other way to hear
+/// from a page:
+/// - a Command-key press the browser owns is reported and kept from the page, because
+///   WKWebView gives the window no key events while a page has focus;
+/// - whether the page plays sound, so tabs that do are never put to sleep;
+/// - `window.close()` in a window a page opened (a sign-in pop-up), which WebKit would
+///   otherwise ignore.
+pub(crate) const PAGE_SCRIPT: &str = r#"(() => {
+  const post = (kind, value) => { try { window.ipc.postMessage("oxide\n" + kind + "\n" + value); } catch (_) {} };
   addEventListener("keydown", (e) => {
-    if (!e.isTrusted || !e.metaKey || e.ctrlKey || !ours.test(e.key)) return;
+    if (!e.isTrusted || !e.metaKey || e.ctrlKey) return;
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     if (!/^([twlrd0-9=+\-_\[\]{}]|Tab|PageUp|PageDown)$/.test(k) && !(k === "n" && e.shiftKey)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    try { window.ipc.postMessage("oxide-key\n" + e.key + "\n" + (e.shiftKey ? "1" : "0") + (e.altKey ? "1" : "0")); } catch (_) {}
+    post("key", e.key + "\n" + (e.shiftKey ? "1" : "0") + (e.altKey ? "1" : "0"));
   }, true);
+  let sound = false;
+  const media = () => {
+    const on = [...document.querySelectorAll("video, audio")].some((m) => !m.paused && !m.ended && !m.muted && m.volume > 0);
+    if (on !== sound) { sound = on; post("sound", on ? "1" : "0"); }
+  };
+  for (const type of ["play", "playing", "pause", "ended", "volumechange", "emptied"]) {
+    document.addEventListener(type, media, true);
+  }
+  if (window.opener) {
+    window.close = () => post("close", location.href);
+  }
 })();"#;
 
-/// Reads a page's key report (see [`KEY_SCRIPT`]) as a browser shortcut. Command counts
-/// as Ctrl, as everywhere on the Mac.
-pub(crate) fn shortcut_from_page(body: &str) -> Option<Shortcut> {
+/// What a page reported through [`PAGE_SCRIPT`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PageMessage {
+    /// A browser shortcut was pressed in the page.
+    Key(Shortcut),
+    /// The page started (true) or stopped (false) playing sound.
+    Sound(bool),
+    /// A page-opened window asked to close.
+    Close,
+}
+
+/// Reads a page's report (see [`PAGE_SCRIPT`]). Command counts as Ctrl, as everywhere on
+/// the Mac. Anything else a page sends is ignored.
+pub(crate) fn page_message(body: &str) -> Option<PageMessage> {
     let mut parts = body.split('\n');
-    if parts.next()? != KEY_TAG {
+    if parts.next()? != TAG {
         return None;
     }
-    let key = parts.next()?;
-    let flags = parts.next()?.as_bytes();
-    if parts.next().is_some() || flags.len() != 2 || key.is_empty() || key.len() > 12 {
-        return None;
+    match parts.next()? {
+        "key" => {
+            let key = parts.next()?;
+            let flags = parts.next()?.as_bytes();
+            if parts.next().is_some() || flags.len() != 2 || key.is_empty() || key.len() > 12 {
+                return None;
+            }
+            Shortcut::for_key(key, true, flags[1] == b'1', flags[0] == b'1').map(PageMessage::Key)
+        }
+        "sound" => match (parts.next()?, parts.next()) {
+            ("1", None) => Some(PageMessage::Sound(true)),
+            ("0", None) => Some(PageMessage::Sound(false)),
+            _ => None,
+        },
+        "close" => Some(PageMessage::Close),
+        _ => None,
     }
-    Shortcut::for_key(key, true, flags[1] == b'1', flags[0] == b'1')
 }
 
 /// A stable 16-byte WebKit data-store id for a profile folder, so a sealed profile gets
@@ -65,40 +103,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn page_key_reports_map_to_shortcuts() {
+    fn page_reports_are_read() {
+        let key = |k: &str, flags: &str| page_message(&format!("oxide\nkey\n{k}\n{flags}"));
+        assert_eq!(key("t", "00"), Some(PageMessage::Key(Shortcut::NewTab)));
+        assert_eq!(key("W", "00"), Some(PageMessage::Key(Shortcut::CloseTab)));
+        assert_eq!(key("[", "00"), Some(PageMessage::Key(Shortcut::Back)));
+        assert_eq!(key("]", "00"), Some(PageMessage::Key(Shortcut::Forward)));
+        assert_eq!(key("{", "10"), Some(PageMessage::Key(Shortcut::PrevTab)));
+        assert_eq!(key("}", "10"), Some(PageMessage::Key(Shortcut::NextTab)));
         assert_eq!(
-            shortcut_from_page("oxide-key\nt\n00"),
-            Some(Shortcut::NewTab)
+            key("n", "10"),
+            Some(PageMessage::Key(Shortcut::PrivateMode))
+        );
+        assert_eq!(key("3", "00"), Some(PageMessage::Key(Shortcut::TabAt(2))));
+        assert_eq!(key("t", "0"), None);
+        assert_eq!(key("q", "00"), None);
+        assert_eq!(
+            page_message("oxide\nsound\n1"),
+            Some(PageMessage::Sound(true))
         );
         assert_eq!(
-            shortcut_from_page("oxide-key\nW\n00"),
-            Some(Shortcut::CloseTab)
+            page_message("oxide\nsound\n0"),
+            Some(PageMessage::Sound(false))
         );
-        assert_eq!(shortcut_from_page("oxide-key\n[\n00"), Some(Shortcut::Back));
+        assert_eq!(page_message("oxide\nsound\n2"), None);
         assert_eq!(
-            shortcut_from_page("oxide-key\n]\n00"),
-            Some(Shortcut::Forward)
+            page_message("oxide\nclose\nhttps://a.test/"),
+            Some(PageMessage::Close)
         );
-        assert_eq!(
-            shortcut_from_page("oxide-key\n{\n10"),
-            Some(Shortcut::PrevTab)
-        );
-        assert_eq!(
-            shortcut_from_page("oxide-key\n}\n10"),
-            Some(Shortcut::NextTab)
-        );
-        assert_eq!(
-            shortcut_from_page("oxide-key\nn\n10"),
-            Some(Shortcut::PrivateMode)
-        );
-        assert_eq!(
-            shortcut_from_page("oxide-key\n3\n00"),
-            Some(Shortcut::TabAt(2))
-        );
-        assert_eq!(shortcut_from_page("hello"), None);
-        assert_eq!(shortcut_from_page("oxide-key\nt\n0"), None);
-        assert_eq!(shortcut_from_page("oxide-key\nt\n00\nx"), None);
-        assert_eq!(shortcut_from_page("other\nt\n00"), None);
+        assert_eq!(page_message("hello"), None);
+        assert_eq!(page_message("other\nclose\nx"), None);
     }
 
     #[test]

@@ -2,8 +2,9 @@
 //! PC. The browser reads the first of these that exists:
 //!
 //! 1. the file named by `RUST_BROWSER_POLICY`;
-//! 2. `%ProgramData%\Oxide\policy.json`, for the whole PC (only an administrator
-//!    can change it);
+//! 2. `%ProgramData%\Oxide\policy.json` on Windows or
+//!    `/Library/Application Support/Oxide/policy.json` on a Mac, for the whole machine
+//!    (only an administrator can change it);
 //! 3. `policy.json` in the browser's data folder, for one user.
 //!
 //! Anything the file leaves out falls back to the `RUST_BROWSER_*` settings, then to the
@@ -113,6 +114,11 @@ fn candidates() -> Vec<PathBuf> {
         && let Some(dir) = std::env::var_os("ProgramData").filter(|p| !p.is_empty())
     {
         paths.push(PathBuf::from(dir).join("Oxide").join("policy.json"));
+    }
+    if cfg!(target_os = "macos") {
+        paths.push(PathBuf::from(
+            "/Library/Application Support/Oxide/policy.json",
+        ));
     }
     if let Some(dir) = platform::data_dir() {
         paths.push(dir.join("policy.json"));

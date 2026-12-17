@@ -832,6 +832,8 @@ version = "0.2.0"
 dependencies = [
  "engine-api",
  "log",
+ "objc2 0.6.5",
+ "objc2-web-kit",
  "platform",
  "raw-window-handle",
  "serde",

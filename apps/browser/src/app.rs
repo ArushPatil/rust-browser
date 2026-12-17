@@ -1380,7 +1380,7 @@ impl Running {
                 return;
             }
             let by = if self.bank_gate.lock == BankLock::Off {
-                "nothing: Windows Hello is off"
+                concat!("nothing: ", unlock!(), " is off")
             } else {
                 "still unlocked"
             };
