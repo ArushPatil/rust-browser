@@ -150,3 +150,15 @@ jobs:
           name: browser-${{ matrix.name }}
           path: target/release/browser${{ matrix.exe }}
           if-no-files-found: error
+
+      - name: Self-test on a 1.5 GB memory budget, like a small laptop
+        if: matrix.name == 'windows'
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          New-Item -ItemType Directory -Force lowmem | Out-Null
+          $p = Start-Process -FilePath target\release\browser.exe -ArgumentList '--self-test', "$PWD\lowmem\lowmem-report.json", '--low-memory' -PassThru
+          $p.WaitForExit()
+          if (Test-Path lowmem\lowmem-report.json) { Get-Content lowmem\lowmem-report.json }
+          if (Test-Path lowmem\lowmem-report.log) { Select-String -Path lowmem\lowmem-report.log -Pattern 'self-test |memory|Memory:|restart|stopped|ERROR|WARN' | ForEach-Object { $_.Line } }
+          if ($p.ExitCode -ne 0) { Write-Error "low-memory self-test failed (exit code $($p.ExitCode))"; exit 1 }

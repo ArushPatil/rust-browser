@@ -17,14 +17,14 @@ use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use engine_system::{Profile, default_suspend_after};
+use engine_system::{Profile, Tracking, default_suspend_after};
 
 use crate::activity::{self, ActivityLog};
 use crate::policy;
 use serde::{Deserialize, Serialize};
 use site_guard::{
     BANK_SITES, DISTRACTING_SITES, SiteList, find_lookalike, host_of, is_blank, is_local,
-    is_protected, upgrade_to_https,
+    is_protected, strip_trackers, upgrade_to_https,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -89,8 +89,10 @@ pub enum Block {
     /// Looks like a trusted site, or dropped from https to http: offer to open it anyway
     /// (outside Bank mode).
     Risky,
-    /// A trusted site asked for over plain http: the browser loads the https address.
+    /// A site asked for over plain http: the browser loads the https address.
     Upgrade,
+    /// The address carries click trackers: the browser loads it without them.
+    Strip,
 }
 
 /// The site lists and the Focus timer, shared by every mode's address check.
@@ -105,6 +107,15 @@ pub struct Rules {
     secure_hosts: RefCell<HashSet<String>>,
     /// Hosts the user chose to open despite a warning.
     allowed: RefCell<HashSet<String>>,
+    /// Hosts asked for over http that the browser tried over https instead.
+    upgraded: RefCell<HashSet<String>>,
+    /// Try plain http addresses over https first.
+    pub https_first: bool,
+    /// Take click trackers out of addresses.
+    pub strip_trackers: bool,
+    /// Edge's tracker blocking outside Bank mode, and in Bank mode if the policy sets it.
+    pub tracking: Tracking,
+    tracking_set: bool,
     /// What each stopped address was stopped for, until the browser reads it.
     blocks: RefCell<HashMap<String, Block>>,
     /// Windows Hello before Bank mode.
@@ -177,6 +188,11 @@ impl Rules {
             focus_length: focus_length(policy.focus.minutes),
             secure_hosts: RefCell::default(),
             allowed: RefCell::default(),
+            upgraded: RefCell::default(),
+            https_first: policy.privacy.https_first.unwrap_or(true),
+            strip_trackers: policy.privacy.strip_link_trackers.unwrap_or(true),
+            tracking: policy.privacy.tracking_prevention.unwrap_or_default(),
+            tracking_set: policy.privacy.tracking_prevention.is_some(),
             blocks: RefCell::default(),
             bank_lock: policy.bank.windows_hello.unwrap_or_else(BankLock::from_env),
             unlock_away: Duration::from_secs_f64(
@@ -284,6 +300,12 @@ impl Rules {
         if is_blank(url) || crate::ui::is_new_tab(url) {
             return None;
         }
+        if self.strip_trackers && strip_trackers(url).is_some() {
+            return Some((
+                Block::Strip,
+                "removing link trackers from the address".to_owned(),
+            ));
+        }
         let Some(host) = host_of(url) else {
             return (mode == Mode::Bank).then(|| {
                 (
@@ -307,11 +329,20 @@ impl Rules {
                 ));
             }
             if !allowed && !is_local(&host) && self.secure_hosts.borrow().contains(&host) {
-                return Some((
-                    Block::Risky,
+                let reason = if self.upgraded.borrow().contains(&host) {
+                    format!("{host} doesn't open securely, so what you send it isn't encrypted")
+                } else {
                     format!(
                         "{host} switched from a secure connection to an insecure one, which can mean someone is listening in"
-                    ),
+                    )
+                };
+                return Some((Block::Risky, reason));
+            }
+            if self.https_first && !allowed && !is_local(&host) {
+                self.upgraded.borrow_mut().insert(host.clone());
+                return Some((
+                    Block::Upgrade,
+                    format!("{host} asked for without https; trying the secure address first"),
                 ));
             }
         }
@@ -325,9 +356,40 @@ impl Rules {
         }
     }
 
-    /// The https address to load in place of a stopped plain http one.
-    pub fn upgrade(url: &str) -> Option<String> {
-        upgrade_to_https(url)
+    /// The address to load in place of one stopped for `block`: the https address, or
+    /// the address without its click trackers.
+    pub fn instead(block: Block, url: &str) -> Option<String> {
+        match block {
+            Block::Upgrade => upgrade_to_https(url),
+            Block::Strip => strip_trackers(url),
+            Block::NotHere | Block::Risky => None,
+        }
+    }
+
+    /// When an https address the browser tried in place of a plain http one didn't load,
+    /// the http address to offer instead (never for banks and the sites the browser
+    /// protects, which must be secure).
+    pub fn https_fallback(&self, url: &str) -> Option<String> {
+        let host = host_of(url)?;
+        if !url.starts_with("https://") || is_protected(&host) || self.bank_sites.contains(&host) {
+            return None;
+        }
+        if !self.upgraded.borrow().contains(&host) {
+            return None;
+        }
+        let mut http = url::Url::parse(url).ok()?;
+        http.set_scheme("http").ok()?;
+        Some(http.to_string())
+    }
+
+    /// Edge's tracker blocking for a mode: Bank keeps to balanced unless the policy says
+    /// otherwise, so bank and payment pages aren't broken by it.
+    pub fn tracking_for(&self, mode: Mode) -> Tracking {
+        if mode == Mode::Bank && !self.tracking_set {
+            Tracking::Balanced
+        } else {
+            self.tracking
+        }
     }
 
     /// Starts a Focus session unless one is running.
@@ -420,6 +482,7 @@ pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
                 smartscreen: true,
                 suspend_after: default_suspend_after(),
                 navigation_check: Some(check),
+                tracking: Some(rules.tracking_for(mode)),
                 ..Profile::default()
             },
             sleep_after: rules.sleep_after,
@@ -431,6 +494,7 @@ pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
                 smartscreen: true,
                 suspend_after: Some(Duration::from_secs(30)),
                 navigation_check: Some(check),
+                tracking: Some(rules.tracking_for(mode)),
                 ..Profile::default()
             },
             sleep_after: Some(Duration::from_secs(10 * 60)),
@@ -448,6 +512,7 @@ pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
                     quiet_network: true,
                     suspend_after: None,
                     navigation_check: Some(check),
+                    tracking: Some(rules.tracking_for(mode)),
                 },
                 sleep_after: None,
                 wipe: sealed_dir.map(Wipe),
@@ -462,6 +527,7 @@ pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
                 quiet_network: true,
                 suspend_after: default_suspend_after(),
                 navigation_check: Some(check),
+                tracking: Some(rules.tracking_for(mode)),
             },
             sleep_after: rules.sleep_after,
             wipe: sealed_dir.map(Wipe),
@@ -672,6 +738,22 @@ mod tests {
         assert_eq!(BankLock::parse("maybe"), None);
     }
 
+    fn rules_with(change: impl FnOnce(&mut policy::Policy)) -> Rules {
+        let mut loaded = policy::Loaded::default();
+        loaded.policy.bank.activity_log = Some(false);
+        change(&mut loaded.policy);
+        Rules::from_policy(loaded)
+    }
+
+    #[test]
+    fn tracking_prevention_is_strict_but_balanced_in_bank() {
+        let rules = rules();
+        assert_eq!(rules.tracking_for(Mode::Everyday), Tracking::Strict);
+        assert_eq!(rules.tracking_for(Mode::Bank), Tracking::Balanced);
+        let set = rules_with(|p| p.privacy.tracking_prevention = Some(Tracking::Basic));
+        assert_eq!(set.tracking_for(Mode::Bank), Tracking::Basic);
+    }
+
     fn rules() -> Rules {
         let mut loaded = policy::Loaded::default();
         loaded.policy.bank.activity_log = Some(false);
@@ -713,8 +795,43 @@ mod tests {
         assert_eq!(rules.check(Mode::Everyday, "https://example.org/"), None);
         assert!(rules.check(Mode::Everyday, "http://example.org/").is_some());
         assert_eq!(rules.take_block("http://example.org/"), Some(Block::Risky));
-        assert_eq!(rules.check(Mode::Everyday, "http://example.net/"), None);
+        // HTTPS first: plain http is tried over https, local addresses aren't.
+        assert!(rules.check(Mode::Everyday, "http://example.net/").is_some());
+        assert_eq!(
+            rules.take_block("http://example.net/"),
+            Some(Block::Upgrade)
+        );
+        assert_eq!(
+            Rules::instead(Block::Upgrade, "http://example.net/a").as_deref(),
+            Some("https://example.net/a")
+        );
+        assert_eq!(
+            rules.https_fallback("https://example.net/a").as_deref(),
+            Some("http://example.net/a")
+        );
+        assert_eq!(rules.https_fallback("https://www.kotak.com/"), None);
+        assert_eq!(rules.https_fallback("https://example.com/"), None);
+        // A site that sends the secure address back to http isn't looped.
+        assert_eq!(rules.check(Mode::Everyday, "https://example.net/"), None);
+        let reason = rules.check(Mode::Everyday, "http://example.net/").unwrap();
+        assert!(reason.contains("doesn't open securely"), "{reason}");
         assert_eq!(rules.check(Mode::Everyday, "http://192.168.1.1/"), None);
+        let mut plain = rules_with(|p| p.privacy.https_first = Some(false));
+        plain.bank_sites = SiteList::new(BANK_SITES);
+        assert_eq!(plain.check(Mode::Everyday, "http://example.net/"), None);
+
+        // Click trackers come out before anything else is checked.
+        let tracked = "https://example.com/item?id=3&utm_source=news&fbclid=x";
+        assert!(rules.check(Mode::Everyday, tracked).is_some());
+        assert_eq!(rules.take_block(tracked), Some(Block::Strip));
+        assert_eq!(
+            Rules::instead(Block::Strip, tracked).as_deref(),
+            Some("https://example.com/item?id=3")
+        );
+        assert_eq!(
+            rules.check(Mode::Everyday, "https://example.com/item?id=3"),
+            None
+        );
 
         assert!(
             rules

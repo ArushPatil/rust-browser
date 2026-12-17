@@ -25,7 +25,7 @@ mod win;
 pub use chrome::*;
 #[cfg(any(windows, target_os = "macos"))]
 pub use imp::*;
-pub use profile::{Profile, default_suspend_after};
+pub use profile::{PRIVACY_SCRIPT, Profile, Tracking, default_suspend_after};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use stub::*;
 

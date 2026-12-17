@@ -15,13 +15,17 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2_2,
-    ICoreWebView2_3, ICoreWebView2_8, ICoreWebView2_13, ICoreWebView2_19, ICoreWebView2Profile7,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT, COREWEBVIEW2_WEB_ERROR_STATUS,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_8,
+    ICoreWebView2_13, ICoreWebView2_19, ICoreWebView2Profile3, ICoreWebView2Profile7,
     ICoreWebView2Settings4,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
-    DOMContentLoadedEventHandler, ProcessFailedEventHandler,
+    DOMContentLoadedEventHandler, NavigationCompletedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, TrySuspendCompletedHandler,
     WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
@@ -160,6 +164,12 @@ pub(crate) fn block_requests(webview: &WebView, block: engine_api::BlockCheck) {
             sender.Source(&mut source)?;
             (take_pwstr(uri), take_pwstr(source))
         };
+        // Global Privacy Control: ask every site not to sell or share the person's data.
+        // SAFETY: as above.
+        if let Err(error) = unsafe { args.Request()?.Headers()?.SetHeader(w!("Sec-GPC"), w!("1")) }
+        {
+            log::debug!("adding Sec-GPC to {url}: {error}");
+        }
         let kind = context_name(context);
         if kind == "document" || !block(&url, &page, kind) {
             return Ok(());
@@ -266,12 +276,14 @@ pub(crate) fn attach(webview: &WebView, tab: TabId, shared: &Rc<Shared>) {
         // SAFETY: `args` is live for this callback.
         unsafe { args.ProcessFailedKind(&mut kind)? };
         let reason = match kind {
-            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => "the page's process stopped",
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+                engine_api::PAGE_PROCESS_STOPPED
+            }
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
                 "the page stopped responding"
             }
             COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
-                "Edge's browser process stopped"
+                engine_api::BROWSER_PROCESS_STOPPED
             }
             // A GPU or utility process: WebView2 restarts those itself.
             _ => {
@@ -293,6 +305,44 @@ pub(crate) fn attach(webview: &WebView, tab: TabId, shared: &Rc<Shared>) {
     }
 
     let weak = Rc::downgrade(shared);
+    let completed = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+        let (Some(sender), Some(args), Some(shared)) = (sender, args, weak.upgrade()) else {
+            return Ok(());
+        };
+        let mut success = windows::core::BOOL::default();
+        let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+        let mut source = PWSTR::null();
+        // SAFETY: `args` and `sender` are live for this callback; take_pwstr frees the
+        // string WebView2 made.
+        let url = unsafe {
+            args.IsSuccess(&mut success)?;
+            args.WebErrorStatus(&mut status)?;
+            sender.Source(&mut source)?;
+            take_pwstr(source)
+        };
+        // A navigation we cancelled ourselves (the traffic check) isn't a failure, and
+        // neither is one that turned into a download (WebView2 reports it aborted).
+        let ignored = [
+            COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+        ];
+        if !success.as_bool() && !ignored.contains(&status) {
+            log::info!("tab {tab}: {url} didn't load (WebView2 error {})", status.0);
+            shared.failed.borrow_mut().push((tab, url));
+            shared.wake();
+        }
+        Ok(())
+    }));
+    // SAFETY: as above.
+    if let Err(error) = unsafe { core.add_NavigationCompleted(&completed, &mut token) } {
+        log::warn!("can't watch failed loads in a WebView2 page: {error}");
+    }
+
+    if let Some(tracking) = shared.profile.tracking {
+        set_tracking(&core, tracking);
+    }
+
+    let weak = Rc::downgrade(shared);
     let close = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
         if let Some(shared) = weak.upgrade() {
             shared.closed_by_page.borrow_mut().push(tab);
@@ -303,6 +353,29 @@ pub(crate) fn attach(webview: &WebView, tab: TabId, shared: &Rc<Shared>) {
     // SAFETY: as above.
     if let Err(error) = unsafe { core.add_WindowCloseRequested(&close, &mut token) } {
         log::warn!("can't watch window.close() in a WebView2 page: {error}");
+    }
+}
+
+/// Sets Edge's tracking prevention for the profile `core` uses (every page of that
+/// profile; WebView2 remembers it in the profile's folder).
+fn set_tracking(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    tracking: crate::Tracking,
+) {
+    let level = match tracking {
+        crate::Tracking::Basic => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
+        crate::Tracking::Balanced => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+        crate::Tracking::Strict => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+    };
+    // SAFETY: plain COM calls on the live webview and its profile.
+    let result = unsafe {
+        core.cast::<ICoreWebView2_13>()
+            .and_then(|core| core.Profile())
+            .and_then(|profile| profile.cast::<ICoreWebView2Profile3>())
+            .and_then(|profile| profile.SetPreferredTrackingPreventionLevel(level))
+    };
+    if let Err(error) = result {
+        log::warn!("can't set tracking prevention in a WebView2 page: {error}");
     }
 }
 

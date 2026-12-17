@@ -25,6 +25,20 @@ pub struct Policy {
     pub warnings: WarningPolicy,
     /// `google` (the default), `bing` or `duckduckgo`.
     pub search_engine: Option<crate::address::SearchEngine>,
+    pub privacy: PrivacyPolicy,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PrivacyPolicy {
+    /// Edge's tracker blocking outside Bank mode: `basic`, `balanced` or `strict` (the
+    /// default). Bank mode uses `balanced` unless this is set.
+    pub tracking_prevention: Option<engine_system::Tracking>,
+    /// Try every plain http address over https first (on by default).
+    pub https_first: Option<bool>,
+    /// Remove click-tracking parameters (utm_, fbclid, gclid...) from addresses (on by
+    /// default).
+    pub strip_link_trackers: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]

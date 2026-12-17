@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,6 +63,52 @@ const MEMORY_LOG_EVERY: Duration = Duration::from_secs(300);
 /// When memory is this full (percent), idle tabs sleep after `PRESSURE_IDLE` instead.
 const PRESSURE_LOAD: u32 = 85;
 const PRESSURE_IDLE: Duration = Duration::from_secs(120);
+/// When memory is this full (percent), background tabs sleep at once, least recently
+/// used first, a third at a time.
+const CRITICAL_LOAD: u32 = 90;
+/// When memory is this full (percent), every background tab that can sleep sleeps.
+const EMERGENCY_LOAD: u32 = 96;
+/// How long to wait after putting tabs to sleep for memory before doing it again, so
+/// the memory they held has time to be given back.
+const RELIEF_GAP: Duration = Duration::from_secs(3);
+/// A page whose process stopped reloads by itself once in this long; after that it waits
+/// for the user, so a page that keeps crashing doesn't loop.
+const AUTO_RELOAD_GAP: Duration = Duration::from_secs(60);
+/// The shared engine may be restarted this many times in `RESTART_WINDOW` before the
+/// browser gives up and closes with an error.
+const RESTARTS_ALLOWED: usize = 3;
+const RESTART_WINDOW: Duration = Duration::from_secs(60);
+
+/// A PC with less memory than this (after any cap) counts as low on memory: tabs suspend
+/// and sleep sooner, and memory is watched every second.
+pub const LOW_MEMORY_BYTES: u64 = 6656 * 1024 * 1024;
+/// Set at startup on a PC low on memory.
+pub static LOW_MEMORY: AtomicBool = AtomicBool::new(false);
+
+/// How often the browser checks whether memory is nearly full.
+fn pressure_every() -> Duration {
+    if LOW_MEMORY.load(Ordering::Relaxed) {
+        Duration::from_secs(1)
+    } else {
+        Duration::from_secs(5)
+    }
+}
+
+/// How close the browser is to running out of memory, in percent: the PC's memory load,
+/// or how much of the browser's cap it uses, whichever is higher.
+fn memory_pressure() -> Option<u32> {
+    let status = platform::memory_status()?;
+    let mut pressure = status.pressure_percent();
+    // A cap Windows doesn't report usage for: measure the browser's processes instead.
+    if let (Some(cap), None) = (status.cap_bytes, status.capped_used_bytes)
+        && cap > 0
+        && let Ok(snapshot) = platform::snapshot_process_tree()
+    {
+        let used = (snapshot.total_private_bytes.saturating_mul(100) / cap).min(100) as u32;
+        pressure = pressure.max(used);
+    }
+    Some(pressure)
+}
 
 /// One open mode: its engine and its tabs.
 struct Space {
@@ -75,6 +122,8 @@ struct Space {
     /// Tabs closed to save memory, by browser tab id.
     asleep: HashMap<u64, Asleep>,
     sleep_after: Option<Duration>,
+    /// When each tab was last reloaded by itself after its page's process stopped.
+    reloaded: HashMap<u64, Instant>,
 }
 
 /// Starts a mode's engine.
@@ -101,7 +150,82 @@ fn new_space(
         tabs: Tabs::default(),
         asleep: HashMap::new(),
         sleep_after: setup.sleep_after,
+        reloaded: HashMap::new(),
     })
+}
+
+/// Starts a space's engine again after it stopped, keeping its tabs: each comes back
+/// asleep at the address it had, and reopens when picked.
+fn revive(
+    space: &mut Space,
+    rules: &Rc<Rules>,
+    main: &Window,
+    page: Bounds,
+    waker: Waker,
+    chrome: &ChromeView,
+    filter: &Rc<RefCell<content_filter::Filter>>,
+) -> Result<()> {
+    let fresh = new_space(space.mode, rules, main, page, waker, chrome, filter)?;
+    let mut dead = std::mem::replace(space, fresh);
+    for tab in dead.tabs.iter().copied().collect::<Vec<_>>() {
+        if tab.asleep {
+            continue;
+        }
+        let info = dead.system.tab_info(tab.engine_tab).unwrap_or_default();
+        match info.url.as_deref().and_then(|url| Url::parse(url).ok()) {
+            Some(url) => {
+                dead.asleep.insert(
+                    tab.id,
+                    Asleep {
+                        url,
+                        title: info.title.unwrap_or_default(),
+                        favicon: info.favicon,
+                    },
+                );
+                if let Some(tab) = dead.tabs.get_mut(tab.id) {
+                    tab.asleep = true;
+                }
+            }
+            None => {
+                dead.tabs.remove(tab.id);
+            }
+        }
+    }
+    space.tabs = std::mem::take(&mut dead.tabs);
+    space.asleep = std::mem::take(&mut dead.asleep);
+    log::info!(
+        "{} mode's engine started again with {} tabs",
+        space.mode.label(),
+        space.tabs.iter().count()
+    );
+    // The dead engine's views close, then its folder (if sealed) is deleted.
+    drop(dead);
+    Ok(())
+}
+
+/// Makes the interface view: the tab strip and toolbar. Its messages become commands.
+fn make_chrome(
+    main: &Window,
+    bounds: Bounds,
+    queue: Rc<RefCell<VecDeque<ui::Command>>>,
+    wake: Waker,
+) -> Result<ChromeView> {
+    let parent = main.window_handle()?.as_raw();
+    // SAFETY: `parent` is the main window, which `Running` drops after the view.
+    unsafe {
+        ChromeView::new(
+            parent,
+            bounds,
+            ui::HTML,
+            Box::new(move |message| {
+                if let Some(command) = ui::Command::parse(&message) {
+                    queue.borrow_mut().push_back(command);
+                    wake();
+                }
+            }),
+        )
+    }
+    .map_err(|e| anyhow!("starting the interface: {e}"))
 }
 
 impl Space {
@@ -122,13 +246,14 @@ impl Space {
     }
 
     /// Closes a background tab's page to free its memory, keeping what's needed to reopen
-    /// it. Returns false if the tab can't sleep now.
-    fn put_to_sleep(&mut self, id: u64) -> bool {
+    /// it. Returns false if the tab can't sleep now. The active tab sleeps only when
+    /// `hidden` says the whole mode is hidden.
+    fn put_to_sleep(&mut self, id: u64, hidden: bool) -> bool {
         let Some(tab) = self.tabs.get(id).copied() else {
             return false;
         };
         let active = self.tabs.active().map(|t| t.id) == Some(id);
-        if active || tab.asleep || !self.system.can_sleep(tab.engine_tab) {
+        if (active && !hidden) || tab.asleep || !self.system.can_sleep(tab.engine_tab) {
             return false;
         }
         let Some(info) = self.system.tab_info(tab.engine_tab) else {
@@ -138,6 +263,25 @@ impl Space {
         if is_loading(info.load) {
             return false;
         }
+        self.retire(id, info)
+    }
+
+    /// Closes a hidden tab whose page's process stopped, so it opens afresh when picked.
+    fn sleep_crashed(&mut self, id: u64) -> bool {
+        let Some(tab) = self.tabs.get(id).copied() else {
+            return false;
+        };
+        match self.system.tab_info(tab.engine_tab) {
+            Some(info) if !tab.asleep => self.retire(id, info),
+            _ => false,
+        }
+    }
+
+    /// Closes a tab's page, keeping its address, title and icon to reopen it.
+    fn retire(&mut self, id: u64, info: engine_api::TabInfo) -> bool {
+        let Some(tab) = self.tabs.get(id).copied() else {
+            return false;
+        };
         let Some(url) = info.url.as_deref().and_then(|url| Url::parse(url).ok()) else {
             return false;
         };
@@ -145,7 +289,10 @@ impl Space {
             log::warn!("putting tab {id} to sleep: {error}");
             return false;
         }
-        log::info!("tab {id} ({url}) was idle; closed it to save memory");
+        log::info!(
+            "tab {id} ({}) closed to save memory",
+            url.host_str().unwrap_or("")
+        );
         self.asleep.insert(
             id,
             Asleep {
@@ -187,7 +334,7 @@ impl Space {
         let Some(after) = self.sleep_after else {
             return;
         };
-        let pressure = platform::memory_load_percent().is_some_and(|load| load >= PRESSURE_LOAD);
+        let pressure = memory_pressure().is_some_and(|load| load >= PRESSURE_LOAD);
         let idle_for = if pressure {
             after.min(PRESSURE_IDLE)
         } else {
@@ -205,23 +352,63 @@ impl Space {
         idle.sort();
         let mut slept = false;
         for (_, id) in idle {
-            slept |= self.put_to_sleep(id);
+            slept |= self.put_to_sleep(id, false);
         }
-        if slept && let Some(tab) = self.tabs.active().copied() {
-            // Keep the engine showing the tab the browser shows.
+        if slept {
+            self.keep_active_shown();
+        }
+    }
+
+    /// Keeps the engine showing the tab the browser shows, after other tabs closed.
+    fn keep_active_shown(&mut self) {
+        if let Some(tab) = self.tabs.active().copied()
+            && !tab.asleep
+        {
             let _ = self.system.activate(tab.engine_tab);
         }
     }
 
-    /// Loads the https address in place of a plain http one the traffic check stopped.
-    fn upgrade(&mut self, tab: engine_api::TabId, url: &str) {
-        let Some(secure) = Rules::upgrade(url).and_then(|url| Url::parse(&url).ok()) else {
+    /// Loads a safer or cleaner address in place of one the traffic check stopped: the
+    /// https address for plain http, or the address without its click trackers.
+    fn load_instead(&mut self, tab: engine_api::TabId, url: &str, block: Block) {
+        let Some(better) = Rules::instead(block, url).and_then(|url| Url::parse(&url).ok()) else {
             return;
         };
-        log::info!("loading {secure} in place of {url}");
-        if let Err(error) = self.system.navigate(tab, &secure) {
-            log::warn!("loading {secure}: {error}");
+        let what = match block {
+            Block::Strip => "without its trackers",
+            _ => "over https",
+        };
+        log::info!("loading {} {what}", better.host_str().unwrap_or_default());
+        if let Err(error) = self.system.navigate(tab, &better) {
+            log::warn!("loading {better}: {error}");
         }
+    }
+
+    /// Whether this mode's engine stopped (its browser process ended).
+    fn engine_lost(&self) -> bool {
+        self.tabs.iter().any(|tab| {
+            !tab.asleep
+                && self
+                    .system
+                    .tab_info(tab.engine_tab)
+                    .and_then(|info| info.crashed)
+                    .is_some_and(|why| why == engine_api::BROWSER_PROCESS_STOPPED)
+        })
+    }
+
+    /// Tabs whose page's process stopped.
+    fn crashed_pages(&self) -> Vec<u64> {
+        self.tabs
+            .iter()
+            .filter(|tab| !tab.asleep)
+            .filter(|tab| {
+                self.system
+                    .tab_info(tab.engine_tab)
+                    .and_then(|info| info.crashed)
+                    .is_some_and(|why| why == engine_api::PAGE_PROCESS_STOPPED)
+            })
+            .map(|tab| tab.id)
+            .collect()
     }
 
     /// Lets a hidden space's engine work, and keeps its tab list in step with tabs its
@@ -238,10 +425,10 @@ impl Space {
                         self.tabs.remove(id);
                     }
                 }
-                EngineEvent::NavigationBlocked { tab, url, .. }
-                    if rules.take_block(&url) == Some(Block::Upgrade) =>
-                {
-                    self.upgrade(tab, &url);
+                EngineEvent::NavigationBlocked { tab, url, .. } => {
+                    if let Some(block @ (Block::Upgrade | Block::Strip)) = rules.take_block(&url) {
+                        self.load_instead(tab, &url, block);
+                    }
                 }
                 _ => {}
             }
@@ -308,6 +495,21 @@ struct Running {
     occluded: bool,
     /// A page is full screen: it fills the window and the interface is hidden.
     fullscreen: bool,
+    next_pressure: Instant,
+    /// When background tabs were last put to sleep because memory was nearly full.
+    last_relief: Option<Instant>,
+    /// Memory is nearly full now (so it's logged once each time).
+    under_pressure: bool,
+    /// When the shared engine was restarted in the last minute.
+    restarts: Vec<Instant>,
+    /// Something the browser can't recover from; the browser closes with it.
+    fatal: Option<anyhow::Error>,
+    /// Counts, for the log and the self-test.
+    engine_restarts: usize,
+    interface_loads: usize,
+    page_crashes: usize,
+    tabs_slept_for_memory: usize,
+    peak_pressure: u32,
 }
 
 impl Running {
@@ -390,10 +592,11 @@ impl Running {
                     .borrow_mut()
                     .push_back(ui::Command::for_shortcut(shortcut)),
                 EngineEvent::Fullscreen(on) => self.set_fullscreen(on),
+                EngineEvent::LoadFailed { tab, url } => self.secure_version_failed(tab, &url),
                 EngineEvent::NavigationBlocked { tab, url, reason } => {
                     let action = match self.rules.take_block(&url) {
-                        Some(Block::Upgrade) => {
-                            self.space.upgrade(tab, &url);
+                        Some(block @ (Block::Upgrade | Block::Strip)) => {
+                            self.space.load_instead(tab, &url, block);
                             continue;
                         }
                         Some(Block::Risky)
@@ -427,6 +630,294 @@ impl Running {
                     });
                 }
             }
+        }
+        self.recover();
+    }
+
+    /// A site the browser tried over https first (it was asked for over plain http)
+    /// didn't load that way: say so, and offer the plain http address.
+    fn secure_version_failed(&mut self, tab: engine_api::TabId, url: &str) {
+        if self.space.mode == Mode::Bank {
+            return;
+        }
+        let Some(http) = self.rules.https_fallback(url) else {
+            return;
+        };
+        let host = Url::parse(url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        let reason = format!(
+            "{host} has no working secure (https) version. Its plain http version can be \
+             read or changed by others on the network."
+        );
+        let action = self
+            .rules
+            .open_anyway
+            .then_some(ui::NoticeAction::OpenAnyway);
+        let page = ui::stopped_page_url(&reason, action.is_some());
+        if let Err(error) = self.space.system.navigate(tab, &page) {
+            log::warn!("showing why a page didn't load: {error}");
+        }
+        self.notice = Some(ui::Notice {
+            text: reason,
+            url: Some(http),
+            action,
+        });
+    }
+
+    /// Deals with pages whose process stopped, and with engines that stopped.
+    fn recover(&mut self) {
+        let shared_lost = (!self.space.mode.sealed() && self.space.engine_lost())
+            || self
+                .parked
+                .iter()
+                .any(|space| !space.mode.sealed() && space.engine_lost());
+        if shared_lost {
+            self.restart_shared();
+            return;
+        }
+        if self.space.mode.sealed() && self.space.engine_lost() {
+            self.restart_sealed(None);
+        }
+        let lost: Vec<usize> = (0..self.parked.len())
+            .filter(|&i| self.parked[i].mode.sealed() && self.parked[i].engine_lost())
+            .collect();
+        for index in lost.into_iter().rev() {
+            self.restart_sealed(Some(index));
+        }
+
+        // Pages whose own process stopped: the tab showing reloads (once a minute at
+        // most); hidden tabs close, and open afresh when picked.
+        let active = self.space.tabs.active().map(|tab| tab.id);
+        for id in self.space.crashed_pages() {
+            if Some(id) == active && !self.occluded {
+                let now = Instant::now();
+                let recent = self
+                    .space
+                    .reloaded
+                    .get(&id)
+                    .is_some_and(|at| now.duration_since(*at) < AUTO_RELOAD_GAP);
+                if recent {
+                    continue;
+                }
+                self.space.reloaded.insert(id, now);
+                self.page_crashes += 1;
+                log::warn!("tab {id}'s page process stopped; reloading it");
+                if let Some(tab) = self.space.tabs.get(id).copied() {
+                    let _ = self.space.system.reload(tab.engine_tab);
+                }
+            } else if self.space.sleep_crashed(id) {
+                self.page_crashes += 1;
+                self.space.keep_active_shown();
+            }
+        }
+        for space in &mut self.parked {
+            for id in space.crashed_pages() {
+                if space.sleep_crashed(id) {
+                    self.page_crashes += 1;
+                }
+            }
+        }
+    }
+
+    /// Starts Edge's shared browser process (the interface, Everyday and Focus) again
+    /// after it stopped, keeping every tab.
+    fn restart_shared(&mut self) {
+        let now = Instant::now();
+        self.restarts
+            .retain(|at| now.duration_since(*at) < RESTART_WINDOW);
+        if self.restarts.len() >= RESTARTS_ALLOWED {
+            self.fatal = Some(anyhow!(
+                "Edge's browser process (WebView2) stopped {} times in a minute",
+                self.restarts.len() + 1
+            ));
+            return;
+        }
+        self.restarts.push(now);
+        log::error!("Edge's browser process stopped; starting it again");
+        self.set_fullscreen(false);
+        let size = self.main.inner_size();
+        let bounds = Bounds {
+            x: 0,
+            y: 0,
+            width: size.width,
+            height: self.chrome_height().min(size.height),
+        };
+        let chrome = match make_chrome(
+            &self.main,
+            bounds,
+            self.commands.clone(),
+            self.waker.clone(),
+        ) {
+            Ok(chrome) => chrome,
+            Err(error) => {
+                self.fatal = Some(error.context("restarting Edge's browser process"));
+                return;
+            }
+        };
+        let page = self.page_bounds();
+        // The mode showing first (index 0), then the parked ones.
+        for index in 0..=self.parked.len() {
+            let space = match index {
+                0 => &mut self.space,
+                i => &mut self.parked[i - 1],
+            };
+            if space.mode.sealed() {
+                continue;
+            }
+            if let Err(error) = revive(
+                space,
+                &self.rules,
+                &self.main,
+                page,
+                self.waker.clone(),
+                &chrome,
+                &self.filter,
+            ) {
+                self.fatal = Some(error.context("restarting Edge's browser process"));
+                return;
+            }
+            if index > 0 {
+                space.system.set_visible(false);
+            }
+        }
+        // The old interface goes after the tabs that shared its browser process.
+        self.chrome = chrome;
+        self.engine_restarts += 1;
+        self.after_restart("Edge's engine stopped, so the browser started it again.");
+    }
+
+    /// Starts a sealed mode's engine (Bank or Private) again after it stopped: the
+    /// showing one (`None`) or a parked one. Its tabs come back; its sign-ins don't.
+    fn restart_sealed(&mut self, parked: Option<usize>) {
+        let page = self.page_bounds();
+        let space = match parked {
+            Some(index) => &mut self.parked[index],
+            None => &mut self.space,
+        };
+        let mode = space.mode;
+        log::error!("{} mode's engine stopped; starting it again", mode.label());
+        let result = revive(
+            space,
+            &self.rules,
+            &self.main,
+            page,
+            self.waker.clone(),
+            &self.chrome,
+            &self.filter,
+        );
+        if mode == Mode::Bank {
+            self.rules.bank_event("engine_restarted", &[]);
+        }
+        match (result, parked) {
+            (Ok(()), Some(index)) => self.parked[index].system.set_visible(false),
+            (Ok(()), None) => {
+                self.engine_restarts += 1;
+                self.after_restart(&format!(
+                    "{} mode's engine stopped, so the browser started it again. You'll \
+                     need to sign in again there.",
+                    mode.label()
+                ));
+            }
+            (Err(error), Some(index)) => {
+                log::error!("{error:#}");
+                drop(self.parked.remove(index));
+            }
+            (Err(error), None) => {
+                log::error!("{error:#}");
+                if !self.close_space() {
+                    self.fatal = Some(error);
+                }
+            }
+        }
+    }
+
+    /// Shows the mode showing again after its engine restarted. After a second restart in
+    /// a minute, the page that was showing stays closed (it may be what keeps stopping
+    /// the engine) and a new tab shows instead.
+    fn after_restart(&mut self, text: &str) {
+        self.relayout();
+        let page = self.page_bounds();
+        self.space.system.set_bounds(page);
+        self.space.system.set_visible(!self.occluded);
+        self.shown = None;
+        let again = self.restarts.len() >= 2;
+        if self.space.tabs.is_empty() || again {
+            self.open_new_tab(None);
+        } else {
+            self.show_active(Focus::Page);
+        }
+        let more = if again {
+            " The page you were on stays closed until you pick its tab."
+        } else {
+            " Your tabs are back; anything you were typing may need typing again."
+        };
+        self.notice = Some(ui::Notice {
+            text: format!("{text}{more}"),
+            url: None,
+            action: None,
+        });
+    }
+
+    /// When memory is nearly full, puts background tabs to sleep in every open mode,
+    /// least recently used first, before Windows or the browser's cap runs out.
+    fn relieve_memory(&mut self) {
+        let Some(pressure) = memory_pressure() else {
+            return;
+        };
+        self.peak_pressure = self.peak_pressure.max(pressure);
+        if pressure < CRITICAL_LOAD {
+            if std::mem::take(&mut self.under_pressure) {
+                log::info!("memory is {pressure}% full again");
+            }
+            return;
+        }
+        let emergency = pressure >= EMERGENCY_LOAD;
+        if !emergency && self.last_relief.is_some_and(|at| at.elapsed() < RELIEF_GAP) {
+            return;
+        }
+        if !self.under_pressure {
+            self.under_pressure = true;
+            log::warn!("memory is {pressure}% full; putting background tabs to sleep");
+        }
+        // (last used, which space: 0 the one showing, then parked ones, tab id)
+        let active = self.space.tabs.active().map(|tab| tab.id);
+        let mut candidates: Vec<(Instant, usize, u64)> = Vec::new();
+        let spaces = std::iter::once(&self.space).chain(self.parked.iter());
+        for (index, space) in spaces.enumerate() {
+            if space.sleep_after.is_none() {
+                continue;
+            }
+            for tab in space.tabs.iter() {
+                if tab.asleep || (index == 0 && Some(tab.id) == active) {
+                    continue;
+                }
+                candidates.push((tab.last_active, index, tab.id));
+            }
+        }
+        candidates.sort();
+        let take = if emergency {
+            candidates.len()
+        } else {
+            candidates.len().div_ceil(3)
+        };
+        let mut slept = 0;
+        for (_, index, id) in candidates.into_iter().take(take) {
+            let done = match index {
+                0 => self.space.put_to_sleep(id, false),
+                i => self.parked[i - 1].put_to_sleep(id, true),
+            };
+            if done {
+                slept += 1;
+            }
+        }
+        self.last_relief = Some(Instant::now());
+        if slept > 0 {
+            log::info!("{slept} tabs put to sleep at {pressure}% memory");
+            self.tabs_slept_for_memory += slept;
+            self.space.keep_active_shown();
+            platform::release_free_memory();
         }
     }
 
@@ -487,12 +978,16 @@ impl Running {
     fn log_memory(&self) {
         match platform::snapshot_process_tree() {
             Ok(snapshot) => log::info!(
-                "Memory: {} private, {} working set, {} processes, {} tabs ({} asleep)",
+                "Memory: {} private, {} working set, {} processes, {} tabs ({} asleep); \
+                 {} slept for memory, {} page crashes, {} engine restarts",
                 platform::mib(snapshot.total_private_bytes),
                 platform::mib(snapshot.total_working_set_bytes),
                 snapshot.processes.len(),
                 self.space.tabs.iter().count(),
                 self.space.asleep.len(),
+                self.tabs_slept_for_memory,
+                self.page_crashes,
+                self.engine_restarts,
             ),
             Err(error) => log::debug!("measuring memory: {error}"),
         }
@@ -801,7 +1296,10 @@ impl Running {
         use ui::Command as C;
         let active = self.space.tabs.active().copied();
         match command {
-            C::Ready => self.shown = None,
+            C::Ready => {
+                self.shown = None;
+                self.interface_loads += 1;
+            }
             C::Navigate { text } => self.navigate(&text),
             C::NewTab => self.open_new_tab(None),
             C::CloseTab { id } => {
@@ -1169,32 +1667,19 @@ impl App {
             width: size.width,
             height: size.height.saturating_sub(chrome_height),
         };
-        let parent = main.window_handle()?.as_raw();
-
         // The interface first: it starts the WebView2 browser process the tabs share.
         let commands: Rc<RefCell<VecDeque<ui::Command>>> = Rc::default();
-        let queue = commands.clone();
-        let wake = self.waker();
-        // SAFETY: `parent` is the main window, which `Running` drops after the view.
-        let chrome = unsafe {
-            ChromeView::new(
-                parent,
-                Bounds {
-                    x: 0,
-                    y: 0,
-                    width: size.width,
-                    height: chrome_height,
-                },
-                ui::HTML,
-                Box::new(move |message| {
-                    if let Some(command) = ui::Command::parse(&message) {
-                        queue.borrow_mut().push_back(command);
-                        wake();
-                    }
-                }),
-            )
-        }
-        .map_err(|e| anyhow!("starting the interface: {e}"))?;
+        let chrome = make_chrome(
+            &main,
+            Bounds {
+                x: 0,
+                y: 0,
+                width: size.width,
+                height: chrome_height,
+            },
+            commands.clone(),
+            self.waker(),
+        )?;
         log::info!(
             "startup: window and interface in {} ms",
             began.elapsed().as_millis()
@@ -1239,6 +1724,16 @@ impl App {
             next_memory_log: now + Duration::from_secs(30),
             occluded: false,
             fullscreen: false,
+            next_pressure: now + pressure_every(),
+            last_relief: None,
+            under_pressure: false,
+            restarts: Vec::new(),
+            fatal: None,
+            engine_restarts: 0,
+            interface_loads: 0,
+            page_crashes: 0,
+            tabs_slept_for_memory: 0,
+            peak_pressure: 0,
         };
         log::info!(
             "startup: Everyday ready in {} ms",
@@ -1262,6 +1757,11 @@ impl App {
         };
         running.check_windows_hello();
         running.pump();
+        if let Some(error) = running.fatal.take() {
+            self.error = Some(error);
+            event_loop.exit();
+            return;
+        }
         loop {
             let next = running.commands.borrow_mut().pop_front();
             let Some(command) = next else { break };
@@ -1319,6 +1819,11 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             running.pump();
+            if let Some(error) = running.fatal.take() {
+                self.error = Some(error);
+                event_loop.exit();
+                return;
+            }
             running.sync_interface();
             true
         } else {
@@ -1349,16 +1854,24 @@ impl ApplicationHandler<UserEvent> for App {
         if focus.is_some() {
             running.sync_interface();
         }
+        if now >= running.next_pressure {
+            running.next_pressure = now + pressure_every();
+            running.relieve_memory();
+            running.sync_interface();
+        }
         if now >= running.next_memory_log {
             running.next_memory_log = now + MEMORY_LOG_EVERY;
             running.log_memory();
         }
         running.filter.borrow_mut().update();
         let test = testing.then(|| now + Duration::from_millis(250));
-        let wake = [clipboard, focus, test]
-            .into_iter()
-            .flatten()
-            .fold(running.next_tidy.min(running.next_memory_log), Instant::min);
+        let wake = [clipboard, focus, test].into_iter().flatten().fold(
+            running
+                .next_tidy
+                .min(running.next_memory_log)
+                .min(running.next_pressure),
+            Instant::min,
+        );
         event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
     }
 

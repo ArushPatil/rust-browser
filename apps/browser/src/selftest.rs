@@ -6,6 +6,9 @@
 //! short timers so tab suspend and tab sleep happen within seconds, and serves its own
 //! test pages from a small web server on 127.0.0.1. A few checks need the internet
 //! (https upgrades, a bank site in Bank mode); without it they are reported as skipped.
+//!
+//! `--low-memory` runs a second set instead, under a memory cap like a small laptop's:
+//! many heavy tabs, a page that eats all the memory it can, and Edge's engine stopping.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -25,11 +28,14 @@ pub static PASSED: AtomicBool = AtomicBool::new(false);
 
 /// How many busy tabs the memory checks open.
 const BUSY_TABS: usize = 20;
+/// How many heavy tabs (about 48 MB each) the low-memory checks open.
+const HEAVY_TABS: usize = 40;
 /// How long one check may take before it fails.
 const STEP_LIMIT: Duration = Duration::from_secs(150);
 
-/// Sets up the throwaway profile and short timers. Call before anything reads them.
-pub fn prepare() -> PathBuf {
+/// Sets up the throwaway profile and short timers (the real timers for the low-memory
+/// checks). Call before anything reads them.
+pub fn prepare(low_memory: bool) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("rust-browser-selftest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
@@ -37,8 +43,10 @@ pub fn prepare() -> PathBuf {
     unsafe {
         std::env::set_var("LOCALAPPDATA", &dir);
         std::env::set_var("XDG_DATA_HOME", &dir);
-        std::env::set_var("RUST_BROWSER_SUSPEND_SECONDS", "3");
-        std::env::set_var("RUST_BROWSER_SLEEP_MINUTES", "1");
+        if !low_memory {
+            std::env::set_var("RUST_BROWSER_SUSPEND_SECONDS", "3");
+            std::env::set_var("RUST_BROWSER_SLEEP_MINUTES", "1");
+        }
         std::env::set_var("RUST_BROWSER_BANK_HELLO", "off");
         std::env::set_var("RUST_BROWSER_POLICY", dir.join("no-policy.json"));
     }
@@ -69,6 +77,13 @@ struct Numbers {
     cpu_idle_percent_of_one_core: f64,
     processes_peak: usize,
     processes_final: usize,
+    engine_restart_ms: u128,
+    memory_cap_mib: u64,
+    heavy_tabs_opened: usize,
+    tabs_slept_for_memory: usize,
+    page_crashes: usize,
+    engine_restarts: usize,
+    peak_pressure_percent: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -109,10 +124,20 @@ pub struct SelfTest {
     online: bool,
     sealed_folder: Option<PathBuf>,
     reported: bool,
+    low_memory: bool,
+    /// Per-step scratch: a count, the browser's counters at the start, tab ids.
+    count: usize,
+    saved: (usize, usize, usize),
+    ids: Vec<u64>,
 }
 
 impl SelfTest {
-    pub fn new(report_path: PathBuf, data_dir: PathBuf, began: Instant) -> std::io::Result<Self> {
+    pub fn new(
+        report_path: PathBuf,
+        data_dir: PathBuf,
+        began: Instant,
+        low_memory: bool,
+    ) -> std::io::Result<Self> {
         let port = serve()?;
         Ok(SelfTest {
             report_path,
@@ -132,11 +157,30 @@ impl SelfTest {
             online: true,
             sealed_folder: None,
             reported: false,
+            low_memory,
+            count: 0,
+            saved: (0, 0, 0),
+            ids: Vec::new(),
         })
     }
 
     /// Moves the test on. Returns true when it has finished and the browser should quit.
     pub(super) fn drive(&mut self, r: &mut Running) -> bool {
+        let low_memory: &[(&'static str, Step)] = &[
+            ("browser starts and shows a tab", Self::start),
+            ("the browser knows its memory budget", Self::budget),
+            ("40 heavy tabs on a 1.5 GB budget", Self::heavy_tabs),
+            ("every tab comes back when picked", Self::all_back),
+            (
+                "a page that eats all the memory it can is stopped",
+                Self::hog,
+            ),
+            (
+                "Edge's browser process stopping is recovered",
+                Self::engine_restart,
+            ),
+            ("the browser is still healthy at the end", Self::finish_low),
+        ];
         let steps: &[(&'static str, Step)] = &[
             ("browser starts and shows a tab", Self::start),
             ("a page loads", Self::first_page),
@@ -166,6 +210,14 @@ impl SelfTest {
                 "a bank site asked for over http loads over https",
                 Self::upgrade,
             ),
+            (
+                "plain http sites are tried over https first",
+                Self::https_first,
+            ),
+            (
+                "link trackers are removed and sites are asked not to track",
+                Self::privacy,
+            ),
             ("Focus blocks distracting sites", Self::focus),
             ("Bank opens sealed and refuses other sites", Self::bank),
             ("Bank is hidden from screen capture", Self::capture),
@@ -176,8 +228,13 @@ impl SelfTest {
                 "Bank's activity log is signed and in order",
                 Self::activity_log,
             ),
+            (
+                "Edge's browser process stopping is recovered",
+                Self::engine_restart,
+            ),
             ("the browser is still healthy at the end", Self::finish),
         ];
+        let steps = if self.low_memory { low_memory } else { steps };
         let Some((name, run)) = steps.get(self.step) else {
             // Write the report once: the event loop can ask again before it stops.
             if !self.reported {
@@ -214,6 +271,8 @@ impl SelfTest {
         self.step += 1;
         self.step_began = Instant::now();
         self.stage = 0;
+        self.count = 0;
+        self.ids.clear();
         self.mark = Instant::now();
         false
     }
@@ -1030,6 +1089,329 @@ impl SelfTest {
         }
     }
 
+    fn https_first(&mut self, r: &mut Running) -> Progress {
+        if !self.online {
+            return Progress::Skip("offline".into());
+        }
+        if self.stage == 0 {
+            Self::navigate(r, "http://example.com/");
+            self.stage = 1;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        let url = Self::active_url(r);
+        let loaded = Self::active_info(r).is_some_and(|i| i.load == Some(LoadState::Complete));
+        if url.starts_with("https://example.com") && loaded {
+            return Progress::Pass(format!("loaded {url}"));
+        }
+        if url.starts_with("http://example.com") && loaded {
+            return Progress::Fail(format!("loaded over plain http: {url}"));
+        }
+        if self.after(30) {
+            return Progress::Skip(format!("no answer from example.com; the tab shows {url}"));
+        }
+        Progress::Wait
+    }
+
+    fn privacy(&mut self, r: &mut Running) -> Progress {
+        if self.stage == 0 {
+            let url = self.url("/privacy?keep=1&utm_source=test&fbclid=abc123&gclid=x");
+            Self::navigate(r, url.as_str());
+            self.stage = 1;
+            return Progress::Wait;
+        }
+        let title = Self::active_title(r);
+        if !title.starts_with("privacy header=") {
+            return Progress::Wait;
+        }
+        let url = Self::active_url(r).replace(&self.base, "");
+        let stripped = url.contains("keep=1")
+            && !url.contains("utm_")
+            && !url.contains("fbclid")
+            && !url.contains("gclid");
+        if stripped && title == "privacy header=1 script=true" {
+            Progress::Pass(format!(
+                "loaded {url}; the site got Global Privacy Control's header and script signal"
+            ))
+        } else {
+            Progress::Fail(format!("loaded {url}; the page saw \"{title}\""))
+        }
+    }
+
+    /// Ends every Edge browser process the browser started, as a crash would.
+    fn engine_restart(&mut self, r: &mut Running) -> Progress {
+        if !cfg!(windows) {
+            return Progress::Skip("needs Windows".into());
+        }
+        match self.stage {
+            0 => {
+                let Ok(snapshot) = platform::snapshot_process_tree() else {
+                    return Progress::Fail("couldn't list the browser's processes".into());
+                };
+                let me = std::process::id();
+                let browsers: Vec<u32> = snapshot
+                    .processes
+                    .iter()
+                    .filter(|p| p.parent_pid == me && p.name.to_lowercase().contains("webview"))
+                    .map(|p| p.pid)
+                    .collect();
+                if browsers.is_empty() {
+                    return Progress::Fail("found no Edge browser process to stop".into());
+                }
+                self.saved = (
+                    r.engine_restarts,
+                    r.interface_loads,
+                    r.space.tabs.iter().count(),
+                );
+                for pid in &browsers {
+                    platform::end_process(*pid);
+                }
+                log::info!("self-test: stopped Edge's browser processes {browsers:?}");
+                self.count = browsers.len();
+                self.stage = 1;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            _ => {
+                let (restarts, loads, tabs) = self.saved;
+                let loaded = Self::active_info(r)
+                    .is_some_and(|i| i.load == Some(LoadState::Complete) && i.crashed.is_none());
+                if r.engine_restarts > restarts
+                    && r.interface_loads > loads
+                    && loaded
+                    && r.space.tabs.iter().count() >= tabs
+                {
+                    self.numbers.engine_restart_ms = self.mark.elapsed().as_millis();
+                    self.numbers.engine_restarts = r.engine_restarts;
+                    return Progress::Pass(format!(
+                        "stopped {} Edge processes; the interface and the page were back in \
+                         {} ms with all {} tabs",
+                        self.count,
+                        self.numbers.engine_restart_ms,
+                        r.space.tabs.iter().count()
+                    ));
+                }
+                if self.after(45) {
+                    return Progress::Fail(format!(
+                        "after 45 s: {} restarts, interface loaded {} times (was {loads}), \
+                         page loaded: {loaded}, {} tabs (was {tabs})",
+                        r.engine_restarts,
+                        r.interface_loads,
+                        r.space.tabs.iter().count()
+                    ));
+                }
+                Progress::Wait
+            }
+        }
+    }
+
+    // ---- low-memory steps ----
+
+    fn budget(&mut self, r: &mut Running) -> Progress {
+        let _ = r;
+        let Some(status) = platform::memory_status() else {
+            return Progress::Fail("can't read memory".into());
+        };
+        let Some(cap) = status.cap_bytes else {
+            return Progress::Fail("the memory cap isn't in place".into());
+        };
+        self.numbers.memory_cap_mib = Self::mib(cap);
+        if !super::LOW_MEMORY.load(Ordering::Relaxed) {
+            return Progress::Fail("the browser didn't switch to its low-memory settings".into());
+        }
+        let tree = platform::snapshot_process_tree()
+            .map(|s| s.processes.len())
+            .unwrap_or(0);
+        let capped = status.capped_processes.unwrap_or(0) as usize;
+        let used = status
+            .capped_used_bytes
+            .map_or("unknown".to_owned(), |b| format!("{} MiB", Self::mib(b)));
+        let detail = format!(
+            "cap {} MiB, {used} used; {capped} of the browser's {tree} processes are under it",
+            Self::mib(cap)
+        );
+        if capped < tree {
+            return Progress::Fail(detail);
+        }
+        Progress::Pass(detail)
+    }
+
+    fn heavy_tabs(&mut self, r: &mut Running) -> Progress {
+        self.memory();
+        if self.count < HEAVY_TABS {
+            // One every half second, as someone opening links quickly would.
+            if self.mark.elapsed() >= Duration::from_millis(500) {
+                self.count += 1;
+                let url = self.url(&format!("/heavy?n={}", self.count));
+                r.open_new_tab(Some(url));
+                self.mark = Instant::now();
+            }
+            return Progress::Wait;
+        }
+        let last = format!("heavy {HEAVY_TABS} ready");
+        if Self::active_title(r) != last || !self.after(6) {
+            return Progress::Wait;
+        }
+        let tabs = r.space.tabs.iter().count();
+        let asleep = r.space.tabs.iter().filter(|t| t.asleep).count();
+        let crashed = r
+            .space
+            .tabs
+            .iter()
+            .filter(|t| !t.asleep)
+            .filter(|t| {
+                r.space
+                    .system
+                    .tab_info(t.engine_tab)
+                    .is_some_and(|i| i.crashed.is_some())
+            })
+            .count();
+        let (memory, processes, _) = self.memory();
+        self.numbers.heavy_tabs_opened = HEAVY_TABS;
+        self.numbers.memory_peak_mib = Self::mib(self.peak);
+        self.numbers.tabs_slept_for_memory = r.tabs_slept_for_memory;
+        self.numbers.page_crashes = r.page_crashes;
+        self.numbers.engine_restarts = r.engine_restarts;
+        self.numbers.peak_pressure_percent = r.peak_pressure;
+        let detail = format!(
+            "{tabs} tabs, {asleep} asleep ({} put to sleep for memory); peak {} MiB, {}% of \
+             the budget at worst; now {} MiB across {processes} processes; {} page crashes, \
+             {} engine restarts",
+            r.tabs_slept_for_memory,
+            Self::mib(self.peak),
+            r.peak_pressure,
+            Self::mib(memory),
+            r.page_crashes,
+            r.engine_restarts
+        );
+        if tabs != HEAVY_TABS + 1 || crashed > 0 {
+            return Progress::Fail(format!("{detail}; {crashed} tabs show a crash"));
+        }
+        Progress::Pass(detail)
+    }
+
+    fn all_back(&mut self, r: &mut Running) -> Progress {
+        if self.stage == 0 {
+            self.ids = r.space.tabs.iter().map(|t| t.id).collect();
+            self.stage = 1;
+            self.count = 0;
+            self.mark = Instant::now();
+            if let Some(&first) = self.ids.first() {
+                r.activate(first);
+            }
+            return Progress::Wait;
+        }
+        let Some(&id) = self.ids.get(self.count) else {
+            let crashes = r.page_crashes;
+            return Progress::Pass(format!(
+                "all {} tabs reopened at their pages; {crashes} page crashes in all",
+                self.ids.len()
+            ));
+        };
+        let info = Self::active_info(r).unwrap_or_default();
+        let showing = r
+            .space
+            .tabs
+            .active()
+            .is_some_and(|t| t.id == id && !t.asleep);
+        let title = info.title.unwrap_or_default();
+        let ready = title.ends_with(" ready") || self.count == 0;
+        if showing && info.load == Some(LoadState::Complete) && ready {
+            self.count += 1;
+            if let Some(&next) = self.ids.get(self.count) {
+                r.activate(next);
+            }
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        if self.after(20) {
+            return Progress::Fail(format!(
+                "tab {} of {} didn't come back in 20 s (it shows \"{title}\")",
+                self.count + 1,
+                self.ids.len()
+            ));
+        }
+        Progress::Wait
+    }
+
+    fn hog(&mut self, r: &mut Running) -> Progress {
+        match self.stage {
+            0 => {
+                self.saved = (r.page_crashes, r.engine_restarts, 0);
+                let url = self.url("/hog");
+                r.open_new_tab(Some(url));
+                self.ids = r.space.tabs.active().map(|t| t.id).into_iter().collect();
+                self.stage = 1;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 => {
+                self.memory();
+                let (crashes, restarts, _) = self.saved;
+                if r.page_crashes > crashes || r.engine_restarts > restarts {
+                    // Close the page that eats memory, as the user would.
+                    if let Some(&id) = self.ids.first()
+                        && r.space.tabs.get(id).is_some()
+                    {
+                        r.close_tab(id);
+                    }
+                    self.stage = 2;
+                    self.mark = Instant::now();
+                    return Progress::Wait;
+                }
+                if self.after(60) {
+                    let title = Self::active_title(r);
+                    if let Some(&id) = self.ids.first() {
+                        r.close_tab(id);
+                    }
+                    return Progress::Fail(format!(
+                        "the page wasn't stopped in 60 s; it shows \"{title}\""
+                    ));
+                }
+                Progress::Wait
+            }
+            _ => {
+                if !self.after(5) {
+                    return Progress::Wait;
+                }
+                let info = Self::active_info(r).unwrap_or_default();
+                let healthy = info.load == Some(LoadState::Complete) && info.crashed.is_none();
+                let pressure = super::memory_pressure().unwrap_or(0);
+                let (crashes, restarts, _) = self.saved;
+                let detail = format!(
+                    "its process gave out ({} page crashes, {} engine restarts); 5 s after \
+                     closing it memory was {pressure}% of the budget",
+                    r.page_crashes - crashes,
+                    r.engine_restarts - restarts
+                );
+                if healthy {
+                    Progress::Pass(detail)
+                } else {
+                    Progress::Fail(format!("{detail}, and the tab showing isn't loaded"))
+                }
+            }
+        }
+    }
+
+    fn finish_low(&mut self, r: &mut Running) -> Progress {
+        let (memory, processes, _) = self.memory();
+        self.numbers.memory_final_mib = Self::mib(memory);
+        self.numbers.processes_final = processes;
+        self.numbers.tabs_slept_for_memory = r.tabs_slept_for_memory;
+        self.numbers.page_crashes = r.page_crashes;
+        self.numbers.engine_restarts = r.engine_restarts;
+        self.numbers.peak_pressure_percent = r.peak_pressure;
+        let info = Self::active_info(r).unwrap_or_default();
+        if info.load != Some(LoadState::Complete) || info.crashed.is_some() {
+            return Progress::Wait;
+        }
+        Progress::Pass(format!(
+            "{} tabs open; {} MiB across {processes} processes",
+            r.space.tabs.iter().count(),
+            Self::mib(memory)
+        ))
+    }
+
     fn finish(&mut self, r: &mut Running) -> Progress {
         let (memory, processes, _) = self.memory();
         self.numbers.memory_final_mib = Self::mib(memory);
@@ -1070,9 +1452,14 @@ fn answer(mut stream: TcpStream) {
     if reader.read_line(&mut request).is_err() {
         return;
     }
-    // Skip the headers.
+    // Read the headers, noting Global Privacy Control's.
     let mut line = String::new();
+    let mut gpc = false;
     while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+        let lower = line.to_ascii_lowercase();
+        if let Some(value) = lower.strip_prefix("sec-gpc:") {
+            gpc = value.trim() == "1";
+        }
         line.clear();
     }
     let target = request.split_whitespace().nth(1).unwrap_or("/");
@@ -1089,6 +1476,11 @@ fn answer(mut stream: TcpStream) {
             "downloaded by the Rust Browser self-test\n".to_owned(),
         )
     } else {
+        let n = if path == "/privacy" {
+            if gpc { "1" } else { "0" }
+        } else {
+            n
+        };
         ("text/html; charset=utf-8", String::new(), page(path, n))
     };
     let response = format!(
@@ -1127,6 +1519,35 @@ document.title = 'remembered';
             .to_owned(),
         "/recall" => "<!doctype html><title>loading</title><script>
 document.title = 'recall cookie=' + document.cookie + ' storage=' + (localStorage.getItem('probe') || 'none');
+</script>"
+            .to_owned(),
+        // `n` is 1 when the request carried Global Privacy Control's header.
+        "/privacy" => format!(
+            "<!doctype html><title>privacy</title><script>
+document.title = 'privacy header={n} script=' + (navigator.globalPrivacyControl === true);
+</script>"
+        ),
+        // About 48 MB of filled memory, like a heavy web app.
+        "/heavy" => format!(
+            "<!doctype html><title>heavy {n}</title><h1>Heavy page {n}</h1><script>
+window.junk = [];
+for (let k = 0; k < 6; k++) {{
+  const a = new Float64Array(1000000);
+  for (let i = 0; i < a.length; i += 512) a[i] = i;
+  junk.push(a);
+}}
+document.title = 'heavy {n} ready';
+</script>"
+        ),
+        // Takes all the memory it can, 8 MB at a time, until its process gives out.
+        "/hog" => "<!doctype html><title>hog</title><script>
+window.keep = [];
+function more() {
+  for (let i = 0; i < 8; i++) keep.push(new Array(1000000).fill(0.5));
+  document.title = 'hog ' + keep.length * 8 + ' MB';
+  setTimeout(more, 0);
+}
+more();
 </script>"
             .to_owned(),
         _ => "<!doctype html><title>not found</title>".to_owned(),

@@ -98,6 +98,104 @@ fn linux_cpu_ms() -> Option<u64> {
     Some((user + system) * 10)
 }
 
+/// How much memory the computer has and how full it is, and any cap on the browser's own
+/// memory: a Windows job limit, from `--memory-cap-mb` or from whatever started us.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct MemoryStatus {
+    /// Physical memory Windows can use (less than the label on the box when the graphics
+    /// chip borrows some).
+    pub total_bytes: u64,
+    /// How full physical memory is, in percent.
+    pub load_percent: u32,
+    /// The most memory the browser and its processes may commit, when capped.
+    pub cap_bytes: Option<u64>,
+    /// Memory committed under the cap now, when Windows reports it.
+    pub capped_used_bytes: Option<u64>,
+    /// Processes running under the cap.
+    pub capped_processes: Option<u32>,
+}
+
+impl MemoryStatus {
+    /// The memory the browser can use at most: the computer's, or the cap if lower.
+    pub fn usable_bytes(&self) -> u64 {
+        match self.cap_bytes {
+            Some(cap) if self.total_bytes > 0 => cap.min(self.total_bytes),
+            Some(cap) => cap,
+            None => self.total_bytes,
+        }
+    }
+
+    /// How close the browser is to running out, in percent: the computer's memory load,
+    /// or how much of its cap it has used, whichever is higher.
+    pub fn pressure_percent(&self) -> u32 {
+        let capped = match (self.capped_used_bytes, self.cap_bytes) {
+            (Some(used), Some(cap)) if cap > 0 => (used.saturating_mul(100) / cap).min(100) as u32,
+            _ => 0,
+        };
+        self.load_percent.max(capped)
+    }
+}
+
+/// Reads [`MemoryStatus`], or `None` where this isn't implemented.
+pub fn memory_status() -> Option<MemoryStatus> {
+    #[cfg(windows)]
+    {
+        windows_impl::memory_status()
+    }
+    #[cfg(not(windows))]
+    {
+        let total = linux_meminfo("MemTotal:")?;
+        Some(MemoryStatus {
+            total_bytes: total * 1024,
+            load_percent: memory_load_percent()?,
+            ..MemoryStatus::default()
+        })
+    }
+}
+
+#[cfg(not(windows))]
+fn linux_meminfo(name: &str) -> Option<u64> {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()?
+        .lines()
+        .find(|line| line.starts_with(name))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// Caps the memory this process and every process it starts from now on may commit, as
+/// a small laptop would. Past the cap, allocations fail. Call before starting any
+/// engine. Windows only.
+pub fn cap_memory(bytes: u64) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows_impl::cap_memory(bytes)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = bytes;
+        Err("a memory cap needs Windows".to_owned())
+    }
+}
+
+/// Stops a process at once (for the self-test's crash checks). Returns false if it
+/// couldn't.
+pub fn end_process(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        windows_impl::end_process(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
 /// How full the computer's physical memory is, in percent (0 to 100), or `None` where
 /// this isn't implemented. The browser puts background tabs to sleep sooner when it's high.
 pub fn memory_load_percent() -> Option<u32> {

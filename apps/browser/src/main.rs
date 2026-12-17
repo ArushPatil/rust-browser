@@ -21,16 +21,25 @@ use winit::event_loop::EventLoop;
 
 const LOG_FILTER: &str = "info";
 
+/// How much memory `--self-test --low-memory` gives the browser: a 4 GB laptop's share
+/// once Windows and a few other apps have theirs.
+const LOW_MEMORY_TEST_CAP_MB: u64 = 1536;
+
 fn main() -> Result<()> {
     let began = std::time::Instant::now();
-    let first = std::env::args().nth(1);
+    let (args, cap_mb, low_memory_test) = split_args(std::env::args().skip(1).collect());
+    let first = args.first().cloned();
     if first.as_deref() == Some("--self-test") {
-        return self_test(began);
+        return self_test(began, args.get(1).cloned(), cap_mb, low_memory_test);
     }
+    let memory = memory_settings(cap_mb);
     init_logging(None);
     log_panics();
     if first.as_deref() == Some("--verify-log") {
-        return verify_log(std::env::args().nth(2));
+        return verify_log(args.get(1).cloned());
+    }
+    for line in memory {
+        log::info!("{line}");
     }
     let timing = first.as_deref() == Some("--startup-time");
     let start = first.filter(|_| !timing).map(|text| address::parse(&text));
@@ -77,23 +86,90 @@ fn log_panics() {
     }));
 }
 
-/// `browser --self-test [report.json]`: see `app/selftest.rs`. Exits with 0 when every
-/// check passed, 1 otherwise.
-fn self_test(began: std::time::Instant) -> Result<()> {
+/// Takes `--memory-cap-mb N` and `--low-memory` out of the arguments, wherever they are.
+fn split_args(args: Vec<String>) -> (Vec<String>, Option<u64>, bool) {
+    let mut rest = Vec::new();
+    let mut cap = None;
+    let mut low = false;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--memory-cap-mb" => cap = args.next().and_then(|n| n.parse().ok()),
+            "--low-memory" => low = true,
+            _ => rest.push(arg),
+        }
+    }
+    (rest, cap, low)
+}
+
+/// Caps the browser's memory if asked (`--memory-cap-mb`), and on a PC low on memory
+/// makes tabs suspend and sleep sooner (unless set otherwise). Call before any other
+/// thread starts. Returns lines for the log, which isn't set up yet.
+fn memory_settings(cap_mb: Option<u64>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(mb) = cap_mb {
+        match platform::cap_memory(mb * 1024 * 1024) {
+            Ok(()) => lines.push(format!("memory capped at {mb} MiB")),
+            Err(error) => lines.push(format!("couldn't cap memory at {mb} MiB: {error}")),
+        }
+    }
+    let Some(status) = platform::memory_status() else {
+        return lines;
+    };
+    let usable = status.usable_bytes();
+    lines.push(format!(
+        "memory: {} usable, {}% of the PC's in use",
+        platform::mib(usable),
+        status.load_percent
+    ));
+    if usable > 0 && usable < app::LOW_MEMORY_BYTES {
+        app::LOW_MEMORY.store(true, std::sync::atomic::Ordering::Relaxed);
+        lines.push(
+            "low on memory: hidden tabs suspend after 30 s and sleep after 10 minutes, \
+             and memory is checked every second"
+                .to_owned(),
+        );
+        for (name, value) in [
+            ("RUST_BROWSER_SUSPEND_SECONDS", "30"),
+            ("RUST_BROWSER_SLEEP_MINUTES", "10"),
+        ] {
+            if std::env::var_os(name).is_none() {
+                // SAFETY: called first thing in `main`, before any other thread exists.
+                unsafe { std::env::set_var(name, value) };
+            }
+        }
+    }
+    lines
+}
+
+/// `browser --self-test [report.json] [--low-memory]`: see `app/selftest.rs`. Exits with
+/// 0 when every check passed, 1 otherwise. `--low-memory` runs the low-memory checks
+/// instead, under a 1.5 GB cap unless `--memory-cap-mb` says otherwise.
+fn self_test(
+    began: std::time::Instant,
+    report: Option<String>,
+    cap_mb: Option<u64>,
+    low_memory: bool,
+) -> Result<()> {
     use app::selftest;
-    let data_dir = selftest::prepare();
-    let report = std::env::args()
-        .nth(2)
+    let data_dir = selftest::prepare(low_memory);
+    let cap_mb = cap_mb.or(low_memory.then_some(LOW_MEMORY_TEST_CAP_MB));
+    let memory = memory_settings(cap_mb);
+    let report = report
         .map(std::path::PathBuf::from)
         .unwrap_or_else(selftest::default_report);
     init_logging(Some(report.with_extension("log")));
     log_panics();
     log::info!(
-        "Rust Browser {} self-test; throwaway data in {}",
+        "Rust Browser {} self-test{}; throwaway data in {}",
         env!("CARGO_PKG_VERSION"),
+        if low_memory { " (low memory)" } else { "" },
         data_dir.display()
     );
-    let test = selftest::SelfTest::new(report.clone(), data_dir.clone(), began)?;
+    for line in memory {
+        log::info!("{line}");
+    }
+    let test = selftest::SelfTest::new(report.clone(), data_dir.clone(), began, low_memory)?;
     let event_loop = EventLoop::<app::UserEvent>::with_user_event().build()?;
     let mut app = app::App::new(None, event_loop.create_proxy()).with_selftest(test);
     event_loop.run_app(&mut app)?;

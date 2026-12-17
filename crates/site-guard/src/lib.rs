@@ -180,6 +180,79 @@ pub fn upgrade_to_https(url: &str) -> Option<String> {
     Some(url.to_string())
 }
 
+/// Query parameters that only tell a site or an ad network where a click came from.
+/// Firefox, Brave and Safari strip much the same list. Every `utm_` parameter counts too.
+const TRACKING_PARAMETERS: &[&str] = &[
+    "fbclid",
+    "gclid",
+    "gclsrc",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "msclkid",
+    "yclid",
+    "twclid",
+    "ttclid",
+    "igshid",
+    "li_fat_id",
+    "mc_cid",
+    "mc_eid",
+    "mkt_tok",
+    "_hsenc",
+    "_hsmi",
+    "__hssc",
+    "__hstc",
+    "__hsfp",
+    "hsctatracking",
+    "oly_anon_id",
+    "oly_enc_id",
+    "vero_id",
+    "vero_conv",
+    "wickedid",
+    "_openstat",
+    "rb_clickid",
+    "s_cid",
+    "ef_id",
+    "epik",
+    "irclickid",
+];
+
+/// The address without its click-tracking parameters, or `None` when it has none (or
+/// isn't a web address). Every other parameter is kept exactly as written.
+pub fn strip_trackers(url: &str) -> Option<String> {
+    let parsed = Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let query = parsed.query()?;
+    let tracking = |part: &&str| {
+        let name = part.split('=').next().unwrap_or_default();
+        let name = percent_decode(name).to_ascii_lowercase();
+        name.starts_with("utm_") || TRACKING_PARAMETERS.contains(&name.as_str())
+    };
+    let parts: Vec<&str> = query.split('&').collect();
+    let kept: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|part| !tracking(part))
+        .collect();
+    if kept.len() == parts.len() {
+        return None;
+    }
+    let query = kept.join("&");
+    let mut cleaned = parsed.clone();
+    cleaned.set_query((!query.is_empty()).then_some(query.as_str()));
+    Some(cleaned.to_string())
+}
+
+/// `%XX` escapes decoded, for comparing a parameter's name.
+fn percent_decode(text: &str) -> String {
+    url::form_urlencoded::parse(format!("{text}=").as_bytes())
+        .next()
+        .map(|(name, _)| name.into_owned())
+        .unwrap_or_default()
+}
+
 /// Addresses with no web host that any mode may open: the blank page a new tab starts on.
 pub fn is_blank(url: &str) -> bool {
     url == "about:blank" || url.starts_with("about:blank#")
@@ -188,6 +261,25 @@ pub fn is_blank(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_trackers_are_stripped_and_nothing_else() {
+        assert_eq!(
+            strip_trackers("https://shop.example/item?id=7&utm_source=x&fbclid=abc").as_deref(),
+            Some("https://shop.example/item?id=7")
+        );
+        assert_eq!(
+            strip_trackers("https://a.example/?UTM_Medium=mail#top").as_deref(),
+            Some("https://a.example/#top")
+        );
+        assert_eq!(
+            strip_trackers("https://a.example/s?q=a+b%20c&gclid=1&page=2").as_deref(),
+            Some("https://a.example/s?q=a+b%20c&page=2")
+        );
+        assert_eq!(strip_trackers("https://a.example/?q=utm_source"), None);
+        assert_eq!(strip_trackers("https://a.example/"), None);
+        assert_eq!(strip_trackers("about:blank"), None);
+    }
 
     #[test]
     fn subdomains_match_but_lookalike_suffixes_do_not() {

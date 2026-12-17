@@ -1,5 +1,10 @@
 {
   "search_engine": "google",
+  "privacy": {
+    "tracking_prevention": "strict",
+    "https_first": true,
+    "strip_link_trackers": true
+  },
   "everyday": {
     "sleep_minutes": 30
   },

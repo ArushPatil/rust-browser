@@ -28,7 +28,27 @@ pub struct Profile {
     pub suspend_after: Option<Duration>,
     /// Checks each page address before a tab goes there.
     pub navigation_check: Option<NavigationCheck>,
+    /// Edge's own tracker blocking for this engine's pages; `None` leaves WebView2's
+    /// default (balanced).
+    pub tracking: Option<Tracking>,
 }
+
+/// How hard Edge's tracking prevention blocks trackers, as in Edge's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tracking {
+    /// Only trackers known to be harmful (cryptomining, fingerprinting).
+    Basic,
+    /// Also trackers from sites you haven't visited. Edge's default.
+    Balanced,
+    /// Most trackers across sites. A few sites may lose embedded content.
+    #[default]
+    Strict,
+}
+
+/// The script every page gets: tells sites, as the `Sec-GPC` header does, that the
+/// person doesn't want their data sold or shared (Global Privacy Control).
+pub const PRIVACY_SCRIPT: &str = "try{Object.defineProperty(Navigator.prototype,'globalPrivacyControl',{get(){return true},configurable:true});}catch(e){}";
 
 /// How long hidden tabs wait before they're suspended, unless a mode says otherwise:
 /// `RUST_BROWSER_SUSPEND_SECONDS`, 120 by default, 0 for never.

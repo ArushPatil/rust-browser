@@ -79,6 +79,13 @@ pub struct TabInfo {
     pub favicon: Option<String>,
 }
 
+/// [`TabInfo::crashed`] when the page's own process stopped (it ran out of memory, or
+/// crashed). Reloading the page starts a new one.
+pub const PAGE_PROCESS_STOPPED: &str = "the page's process stopped";
+/// [`TabInfo::crashed`] when the engine's browser process stopped, taking every tab that
+/// shares it (and, for the shared engine, the shell's interface) with it.
+pub const BROWSER_PROCESS_STOPPED: &str = "Edge's browser process stopped";
+
 /// Something an engine did on its own that the shell needs to know about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineEvent {
@@ -99,6 +106,9 @@ pub enum EngineEvent {
         url: String,
         reason: String,
     },
+    /// A tab's page couldn't load: the site didn't answer, or its secure connection
+    /// failed. The engine shows its own error page.
+    LoadFailed { tab: TabId, url: String },
 }
 
 /// Browser keyboard shortcuts, in engine-neutral form. Engines whose pages take keys

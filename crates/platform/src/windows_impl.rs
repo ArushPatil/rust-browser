@@ -165,6 +165,125 @@ pub(crate) fn memory_load_percent() -> Option<u32> {
     Some(status.dwMemoryLoad)
 }
 
+pub(crate) fn memory_status() -> Option<crate::MemoryStatus> {
+    use windows::Win32::System::JobObjects::{
+        JOB_OBJECT_LIMIT_JOB_MEMORY, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOBOBJECTINFOCLASS,
+        JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject,
+    };
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    /// JOBOBJECT_MEMORY_USAGE_INFORMATION (Windows 10 1607 and later), which the
+    /// windows crate doesn't define.
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryUsage {
+        job_memory: u64,
+        peak_job_memory_used: u64,
+    }
+    const JOB_OBJECT_MEMORY_USAGE_INFORMATION: JOBOBJECTINFOCLASS = JOBOBJECTINFOCLASS(28);
+
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `status` is a valid MEMORYSTATUSEX with `dwLength` set, as the call requires.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    let mut out = crate::MemoryStatus {
+        total_bytes: status.ullTotalPhys,
+        load_percent: status.dwMemoryLoad,
+        ..Default::default()
+    };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // SAFETY: a null job handle asks about our own job; the buffer is the size we pass.
+    let in_job = unsafe {
+        QueryInformationJobObject(
+            None,
+            JobObjectExtendedLimitInformation,
+            &mut limits as *mut _ as *mut core::ffi::c_void,
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            None,
+        )
+    }
+    .is_ok();
+    let capped = limits.BasicLimitInformation.LimitFlags.0 & JOB_OBJECT_LIMIT_JOB_MEMORY.0 != 0;
+    if !in_job || !capped || limits.JobMemoryLimit == 0 {
+        return Some(out);
+    }
+    out.cap_bytes = Some(limits.JobMemoryLimit as u64);
+    let mut usage = MemoryUsage::default();
+    // SAFETY: as above.
+    if unsafe {
+        QueryInformationJobObject(
+            None,
+            JOB_OBJECT_MEMORY_USAGE_INFORMATION,
+            &mut usage as *mut _ as *mut core::ffi::c_void,
+            size_of::<MemoryUsage>() as u32,
+            None,
+        )
+    }
+    .is_ok()
+    {
+        out.capped_used_bytes = Some(usage.job_memory);
+    }
+    let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    // SAFETY: as above.
+    if unsafe {
+        QueryInformationJobObject(
+            None,
+            JobObjectBasicAccountingInformation,
+            &mut accounting as *mut _ as *mut core::ffi::c_void,
+            size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+            None,
+        )
+    }
+    .is_ok()
+    {
+        out.capped_processes = Some(accounting.ActiveProcesses);
+    }
+    Some(out)
+}
+
+pub(crate) fn cap_memory(bytes: u64) -> Result<(), String> {
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_JOB_MEMORY,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::core::PCWSTR;
+
+    // SAFETY: plain Win32 calls; the job handle is kept open for the life of the process
+    // on purpose (the cap must outlive every process in it).
+    unsafe {
+        let job = CreateJobObjectW(None, PCWSTR::null()).map_err(|e| e.to_string())?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
+        limits.JobMemoryLimit = usize::try_from(bytes).map_err(|e| e.to_string())?;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &limits as *const _ as *const core::ffi::c_void,
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+        .map_err(|e| e.to_string())?;
+        AssignProcessToJobObject(job, GetCurrentProcess()).map_err(|e| e.to_string())
+    }
+}
+
+pub(crate) fn end_process(pid: u32) -> bool {
+    use windows::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
+    // SAFETY: plain Win32 calls; the handle is closed when `handle` drops.
+    unsafe {
+        let Ok(raw) = OpenProcess(PROCESS_TERMINATE, false, pid) else {
+            return false;
+        };
+        let handle = OwnedHandle(raw);
+        TerminateProcess(handle.0, 1).is_ok()
+    }
+}
+
 pub(crate) fn release_free_memory() {
     use windows::Win32::System::Memory::{GetProcessHeap, HEAP_FLAGS, HeapCompact};
     // SAFETY: plain Win32 calls on our own process heap, which lives as long as the process.

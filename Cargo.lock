@@ -833,6 +833,7 @@ dependencies = [
  "log",
  "platform",
  "raw-window-handle",
+ "serde",
  "serde_json",
  "webview2-com",
  "windows",

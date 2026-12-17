@@ -69,6 +69,8 @@ pub(crate) struct Shared {
     pub(crate) closed_by_page: RefCell<Vec<TabId>>,
     /// Addresses the profile's navigation check stopped, and why.
     blocked: RefCell<Vec<(TabId, String, String)>>,
+    /// Pages that couldn't load: the tab and the address.
+    pub(crate) failed: RefCell<Vec<(TabId, String)>>,
     pub(crate) profile: Profile,
     /// The WebView2 environment every tab of this engine uses: one browser process, and
     /// new tabs open without starting a new one. The interface's for a shared profile;
@@ -155,6 +157,7 @@ fn build_tab(
         })
         .with_new_window_req_handler(move |url, features| new_window(&popup, url, features))
         .with_navigation_handler(move |url| allow_navigation(&check, tab, url))
+        .with_initialization_script(crate::profile::PRIVACY_SCRIPT)
         .with_incognito(shared.profile.in_private);
     if let Some(url) = url {
         builder = builder.with_url(url.as_str());
@@ -320,6 +323,7 @@ impl SystemEngine {
             fullscreen: RefCell::default(),
             closed_by_page: RefCell::default(),
             blocked: RefCell::default(),
+            failed: RefCell::default(),
             profile,
             #[cfg(windows)]
             environment: RefCell::new(environment),
@@ -657,6 +661,10 @@ impl Engine for SystemEngine {
         for (tab, url, reason) in blocked {
             self.events
                 .push(EngineEvent::NavigationBlocked { tab, url, reason });
+        }
+        let failed = std::mem::take(&mut *self.shared.failed.borrow_mut());
+        for (tab, url) in failed {
+            self.events.push(EngineEvent::LoadFailed { tab, url });
         }
         let fullscreen = std::mem::take(&mut *self.shared.fullscreen.borrow_mut());
         for (tab, on) in fullscreen {
