@@ -937,7 +937,10 @@ impl Running {
             log::info!(
                 "{slept} tabs put to sleep at {pressure}% memory to make room for a page (about {cost}% each)"
             );
-            return Some(target);
+            // Wait until about half of what those tabs held is back: enough to show
+            // Windows has started handing it over, without waiting on every last page.
+            let freed = (slept as u32).saturating_mul(cost) / 2;
+            return Some(pressure.saturating_sub(freed.max(1)).max(target));
         }
         None
     }
