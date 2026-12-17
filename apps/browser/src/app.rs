@@ -533,6 +533,10 @@ struct Running {
     /// A tab picked while asleep that waits for memory the browser just freed to be
     /// handed back: (tab id, the memory level to wait for, when to wake it anyway).
     pending_wake: Option<(u64, u32, Instant)>,
+    /// New tabs asked for while memory being freed comes back, opened in order once it
+    /// has: (address, focus), with the memory level to wait for and the latest time.
+    pending_open: VecDeque<(Url, Focus)>,
+    open_wait: Option<(u32, Instant)>,
     /// When background tabs were last put to sleep because memory was nearly full.
     last_relief: Option<Instant>,
     /// Memory is nearly full now (so it's logged once each time).
@@ -948,6 +952,7 @@ impl Running {
     /// Wakes the tab that waits for memory once that memory is back, or after
     /// `ROOM_WAIT` at the most. Forgets it if another tab was picked meanwhile.
     fn finish_pending_wake(&mut self) {
+        self.finish_pending_open();
         let Some((id, target, deadline)) = self.pending_wake else {
             return;
         };
@@ -964,6 +969,28 @@ impl Running {
         if ready || Instant::now() >= deadline {
             self.pending_wake = None;
             self.wake_active(Focus::Page);
+            self.sync_interface();
+        }
+    }
+
+    /// Opens the new tabs that wait for memory, once it is back (or `ROOM_WAIT` has
+    /// passed). Each may make room again and wait once more.
+    fn finish_pending_open(&mut self) {
+        while !self.pending_open.is_empty() {
+            if let Some((target, deadline)) = self.open_wait {
+                let ready = memory_pressure().is_none_or(|pressure| pressure <= target);
+                if !ready && Instant::now() < deadline {
+                    return;
+                }
+                self.open_wait = None;
+            } else if let Some(target) = self.make_room() {
+                self.open_wait = Some((target, Instant::now() + ROOM_WAIT));
+                return;
+            }
+            let Some((url, focus)) = self.pending_open.pop_front() else {
+                return;
+            };
+            self.open_now(&url, focus);
             self.sync_interface();
         }
     }
@@ -1157,8 +1184,21 @@ impl Running {
             }
         };
         self.set_fullscreen(false);
-        let _ = self.make_room();
-        match self.space.system.open_tab(&url) {
+        // Tabs asked for while memory is being freed open in order, after it is back.
+        if !self.pending_open.is_empty() {
+            self.pending_open.push_back((url, focus));
+            return;
+        }
+        if let Some(target) = self.make_room() {
+            self.pending_open.push_back((url, focus));
+            self.open_wait = Some((target, Instant::now() + ROOM_WAIT));
+            return;
+        }
+        self.open_now(&url, focus);
+    }
+
+    fn open_now(&mut self, url: &Url, focus: Focus) {
+        match self.space.system.open_tab(url) {
             Ok(engine_tab) => {
                 self.space.tabs.add(engine_tab, false);
                 self.show_active(focus);
@@ -1875,6 +1915,8 @@ impl App {
             fullscreen: false,
             next_pressure: now + pressure_every(),
             pending_wake: None,
+            pending_open: VecDeque::new(),
+            open_wait: None,
             last_relief: None,
             under_pressure: false,
             restarts: Vec::new(),
@@ -2018,9 +2060,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         running.filter.borrow_mut().update();
         let test = testing.then(|| now + Duration::from_millis(250));
-        let room = running
-            .pending_wake
-            .is_some()
+        let room = (running.pending_wake.is_some() || !running.pending_open.is_empty())
             .then(|| now + Duration::from_millis(50));
         let wake = [clipboard, focus, test, room].into_iter().flatten().fold(
             running

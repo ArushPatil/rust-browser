@@ -16,11 +16,18 @@ Done:
   usable, hidden tabs suspend after 30 s and sleep after 10 min, and memory is checked
   every second (5 s otherwise). At 90% of the PC's memory or of the cap, a third of the
   background tabs sleep (least used first, every mode but Bank); at 96%, all of them.
-  Before a tab opens or wakes at 85% or more, room is made first.
+  Before a tab opens or wakes, the browser reckons what one more page costs and puts
+  enough of the least used tabs to sleep to stay under 85%; a picked tab then waits (1.5 s
+  at most) for that memory to actually come back before it wakes, so its page has room.
+- Engine watchdog (`crates/engine-system/src/hang.rs`): WebView2 calls that wait on
+  Edge's browser process are marked; if one waits 20 s, Edge's processes are ended so
+  the window unfreezes and the engine restarts with every tab kept. The 1.5 GB self-test
+  caught a real freeze like this after a page used up all memory.
 - Crash recovery: a crashed page reloads by itself once a minute (not when memory is
   nearly full); a hidden one reopens when picked. If Edge's browser process stops, the
   interface and every shared mode restart with all tabs kept (asleep, reopening when
-  picked); sealed modes restart on their own. After three restarts in a minute the
+  picked; a tab whose address wasn't known yet comes back as a new tab); sealed modes
+  restart on their own. After three restarts in a minute the
   browser closes with an error; after a second restart, the page showing stays closed.
 - Privacy: strict tracking prevention (balanced in Bank unless the policy says),
   tracker parameters stripped from addresses, Global Privacy Control (Sec-GPC header and
@@ -29,7 +36,11 @@ Done:
 - Wake timing: the self-test times each sleeping tab from the pick to its page fully
   loaded (8 in the normal run, every sleeping one of 41 on 1.5 GB) and fails if slow.
 - Self-test: 24 checks (privacy, https-first and Edge-engine-restart added) and a
-  `--low-memory` run (7 checks under a 1.5 GB cap). Both run in CI on Windows.
+  `--low-memory` run (7 checks under a 1.5 GB cap). Both run in CI on Windows. A
+  self-test watchdog ends a run whose main loop stands still 90 s, or that doesn't close
+  30 s after its report, with exit code 3 and the step it was on.
+- Open: on the 1.5 GB run, the start tab (tab 1) sometimes has no engine info by the end,
+  so it can't sleep and comes back as a new tab after an engine restart. Cause not found.
 
 Measured on the GitHub Windows runner (run for 38e1e32):
 - Startup: first page in 0.8 s warm, 1.5 s on the first launch after a self-test; 10.9 s

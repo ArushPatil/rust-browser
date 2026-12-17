@@ -6,9 +6,14 @@
 //! marked here; a watchdog thread sees a call that has waited `HANG_LIMIT` and ends
 //! Edge's processes, so the call returns and the browser starts the engine again with
 //! every tab kept, as it does when Edge's engine stops by itself.
+//!
+//! Making a view waits in a message loop for WebView2's answer, and if Edge's process is
+//! gone that answer never comes. So the watchdog also posts a quit message to the waiting
+//! thread: that loop ends on it and the call returns an error the browser handles. It is
+//! posted only while a marked call waits, so it never reaches the browser's own loop.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long one call into Edge's engine may wait before the engine is treated as hung.
@@ -19,6 +24,8 @@ static WATCHDOG: OnceLock<()> = OnceLock::new();
 /// When the outermost call now waiting began, in ms since `START` (0: none waiting).
 static BUSY_SINCE_MS: AtomicU64 = AtomicU64::new(0);
 static ENDED: AtomicUsize = AtomicUsize::new(0);
+/// The thread making the calls (the browser's window thread).
+static CALLER: AtomicU32 = AtomicU32::new(0);
 
 fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
@@ -37,6 +44,7 @@ pub(crate) struct EngineCall {
 impl EngineCall {
     pub(crate) fn enter() -> Self {
         start_watchdog();
+        CALLER.store(current_thread(), Ordering::SeqCst);
         let outermost = BUSY_SINCE_MS
             .compare_exchange(0, now_ms(), Ordering::SeqCst, Ordering::SeqCst)
             .is_ok();
@@ -70,6 +78,13 @@ fn start_watchdog() {
                         HANG_LIMIT.as_secs()
                     );
                     ENDED.fetch_add(1, Ordering::SeqCst);
+                    // Give WebView2 a moment to answer the waiting call now that Edge is
+                    // gone; if it still waits, end its wait.
+                    std::thread::sleep(Duration::from_secs(2));
+                    if BUSY_SINCE_MS.load(Ordering::SeqCst) == since {
+                        log::error!("a call into Edge's engine still waits; cancelling it");
+                        cancel_wait(CALLER.load(Ordering::SeqCst));
+                    }
                     // Give the restart its own full wait before acting again.
                     let _ = BUSY_SINCE_MS.compare_exchange(
                         since,
@@ -99,3 +114,32 @@ fn end_engine_processes() -> usize {
         .filter(|p| platform::end_process(p.pid))
         .count()
 }
+
+#[cfg(windows)]
+fn current_thread() -> u32 {
+    // SAFETY: no arguments; always succeeds.
+    unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+#[cfg(not(windows))]
+fn current_thread() -> u32 {
+    0
+}
+
+/// Ends the message loop a WebView2 call is waiting in on `thread`.
+#[cfg(windows)]
+fn cancel_wait(thread: u32) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+    if thread == 0 {
+        return;
+    }
+    // SAFETY: posting a message to a thread id has no memory-safety requirements; it
+    // fails harmlessly if the thread has gone.
+    if let Err(error) = unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) } {
+        log::warn!("couldn't cancel the waiting call: {error}");
+    }
+}
+
+#[cfg(not(windows))]
+fn cancel_wait(_thread: u32) {}
