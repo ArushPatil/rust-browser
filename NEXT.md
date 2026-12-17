@@ -50,7 +50,14 @@ Memory test, `--release`, default `--settle` (10 s). Files in `spike-results/`.
 
 - Servo kept about 260 MiB of the roughly 700 MiB the extra tabs used. WebView2 gave back about 86% of its extra memory.
 - Single runs. The JSON shows all 10 sites loaded `complete` in both runs. Rerun with `--settle 30` to see whether the Servo figure falls.
-- Sites test and side-by-side checks (F1/F2): not run yet.
+- Side-by-side checks (F1/F2): not run yet.
+
+## Windows sites test (release, 30 sites)
+
+Results in `spike-results/sites-1797494600.csv` and `.json`; screenshots in `spike-results/screens-1797494600/`; thumbnail sheet `spike-results/contact-sheet.png`.
+
+- Outcome: all 30 reported `complete`, but 7 screenshots timed out (BBC, Guardian, Reuters, CodePen, IKEA India, Reddit, Netflix). `complete` alone does not mean the page worked.
+- `looks_right` (suggested from thumbnails, to be checked at full size): yes 16, partly 3 (Amazon India, Flipkart, X), no 4 (Stack Overflow security check, Figma error page, YouTube blank, Spotify blank), blank 7 (no screenshot).
 
 ## Open problems and things to watch
 

@@ -1,0 +1,481 @@
+{
+  "engine": "servo",
+  "os": "windows",
+  "sites": [
+    {
+      "index": 0,
+      "url": "https://example.com/",
+      "outcome": "complete",
+      "load_ms": 341,
+      "title": "Example Domain",
+      "final_url": "https://example.com/",
+      "probe": {
+        "text": 917,
+        "elements": 22,
+        "images": 0,
+        "height": 900
+      },
+      "screenshot": "spike-results\\screens-1797494600\\01.png",
+      "error": null
+    },
+    {
+      "index": 1,
+      "url": "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+      "outcome": "complete",
+      "load_ms": 554,
+      "title": "Rust (programming language) - Wikipedia",
+      "final_url": "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+      "probe": {
+        "text": 76929,
+        "elements": 9888,
+        "images": 28,
+        "height": 31861
+      },
+      "screenshot": "spike-results\\screens-1797494600\\02.png",
+      "error": null
+    },
+    {
+      "index": 2,
+      "url": "https://servo.org/",
+      "outcome": "complete",
+      "load_ms": 615,
+      "title": "Servo aims to empower developers with a lightweight, high-performance alternative for embedding web technologies in applications.",
+      "final_url": "https://servo.org/",
+      "probe": {
+        "text": 2855,
+        "elements": 253,
+        "images": 22,
+        "height": 4894
+      },
+      "screenshot": "spike-results\\screens-1797494600\\03.png",
+      "error": null
+    },
+    {
+      "index": 3,
+      "url": "https://www.rust-lang.org/",
+      "outcome": "complete",
+      "load_ms": 529,
+      "title": "Rust Programming Language",
+      "final_url": "https://rust-lang.org/",
+      "probe": {
+        "text": 3216,
+        "elements": 242,
+        "images": 9,
+        "height": 3535
+      },
+      "screenshot": "spike-results\\screens-1797494600\\04.png",
+      "error": null
+    },
+    {
+      "index": 4,
+      "url": "https://doc.rust-lang.org/book/",
+      "outcome": "complete",
+      "load_ms": 345,
+      "title": "The Rust Programming Language - The Rust Programming Language",
+      "final_url": "https://doc.rust-lang.org/book/",
+      "probe": {
+        "text": 4906,
+        "elements": 610,
+        "images": 0,
+        "height": 900
+      },
+      "screenshot": "spike-results\\screens-1797494600\\05.png",
+      "error": null
+    },
+    {
+      "index": 5,
+      "url": "https://docs.rs/",
+      "outcome": "complete",
+      "load_ms": 749,
+      "title": "Docs.rs",
+      "final_url": "https://docs.rs/",
+      "probe": {
+        "text": 1597,
+        "elements": 189,
+        "images": 0,
+        "height": 1068
+      },
+      "screenshot": "spike-results\\screens-1797494600\\06.png",
+      "error": null
+    },
+    {
+      "index": 6,
+      "url": "https://news.ycombinator.com/",
+      "outcome": "complete",
+      "load_ms": 1972,
+      "title": "Hacker News",
+      "final_url": "https://news.ycombinator.com/",
+      "probe": {
+        "text": 3804,
+        "elements": 788,
+        "images": 2,
+        "height": 1262
+      },
+      "screenshot": "spike-results\\screens-1797494600\\07.png",
+      "error": null
+    },
+    {
+      "index": 7,
+      "url": "https://lite.cnn.com/",
+      "outcome": "complete",
+      "load_ms": 151,
+      "title": "Breaking News, Latest News and Videos | CNN",
+      "final_url": "https://lite.cnn.com/",
+      "probe": {
+        "text": 8789,
+        "elements": 240,
+        "images": 0,
+        "height": 3126
+      },
+      "screenshot": "spike-results\\screens-1797494600\\08.png",
+      "error": null
+    },
+    {
+      "index": 8,
+      "url": "https://text.npr.org/",
+      "outcome": "complete",
+      "load_ms": 2549,
+      "title": "NPR : National Public Radio",
+      "final_url": "https://text.npr.org/",
+      "probe": {
+        "text": 1431,
+        "elements": 79,
+        "images": 0,
+        "height": 1294
+      },
+      "screenshot": "spike-results\\screens-1797494600\\09.png",
+      "error": null
+    },
+    {
+      "index": 9,
+      "url": "https://developer.mozilla.org/en-US/",
+      "outcome": "complete",
+      "load_ms": 320,
+      "title": "MDN Web Docs",
+      "final_url": "https://developer.mozilla.org/en-US/",
+      "probe": {
+        "text": 4049,
+        "elements": 709,
+        "images": 1,
+        "height": 2743
+      },
+      "screenshot": "spike-results\\screens-1797494600\\10.png",
+      "error": null
+    },
+    {
+      "index": 10,
+      "url": "https://www.gutenberg.org/",
+      "outcome": "complete",
+      "load_ms": 242,
+      "title": "Free eBooks | Project Gutenberg",
+      "final_url": "https://www.gutenberg.org/",
+      "probe": {
+        "text": 3340,
+        "elements": 378,
+        "images": 28,
+        "height": 3355
+      },
+      "screenshot": "spike-results\\screens-1797494600\\11.png",
+      "error": null
+    },
+    {
+      "index": 11,
+      "url": "https://archive.org/",
+      "outcome": "complete",
+      "load_ms": 2781,
+      "title": "Internet Archive: Digital Library of Free & Borrowable Texts, Movies, Music & Wayback Machine",
+      "final_url": "https://archive.org/",
+      "probe": {
+        "text": 0,
+        "elements": 76,
+        "images": 0,
+        "height": 1105
+      },
+      "screenshot": "spike-results\\screens-1797494600\\12.png",
+      "error": null
+    },
+    {
+      "index": 12,
+      "url": "https://www.bbc.com/news",
+      "outcome": "complete",
+      "load_ms": 883,
+      "title": "BBC News - Breaking news, video and the latest top stories from the U.S. and around the world",
+      "final_url": "https://www.bbc.com/news",
+      "probe": {
+        "text": 8112,
+        "elements": 1397,
+        "images": 21,
+        "height": 6094
+      },
+      "screenshot": null,
+      "error": "screenshot: timed out"
+    },
+    {
+      "index": 13,
+      "url": "https://www.theguardian.com/international",
+      "outcome": "complete",
+      "load_ms": 2975,
+      "title": "Latest news, sport and opinion from the Guardian",
+      "final_url": "https://www.theguardian.com/international",
+      "probe": {
+        "text": 17606,
+        "elements": 4786,
+        "images": 118,
+        "height": 900
+      },
+      "screenshot": null,
+      "error": "screenshot: timed out"
+    },
+    {
+      "index": 14,
+      "url": "https://www.reuters.com/",
+      "outcome": "complete",
+      "load_ms": 5913,
+      "title": "Reuters | Breaking International News & Views",
+      "final_url": "https://www.reuters.com/",
+      "probe": {
+        "text": 15387,
+        "elements": 2403,
+        "images": 3,
+        "height": 9613
+      },
+      "screenshot": null,
+      "error": "screenshot: timed out"
+    },
+    {
+      "index": 15,
+      "url": "https://stackoverflow.com/questions",
+      "outcome": "complete",
+      "load_ms": 1364,
+      "title": "Just a moment...",
+      "final_url": "https://stackoverflow.com/questions",
+      "probe": {
+        "text": 0,
+        "elements": 16,
+        "images": 0,
+        "height": 900
+      },
+      "screenshot": "spike-results\\screens-1797494600\\16.png",
+      "error": null
+    },
+    {
+      "index": 16,
+      "url": "https://www.weather.gov/",
+      "outcome": "complete",
+      "load_ms": 1338,
+      "title": "National Weather Service",
+      "final_url": "https://www.weather.gov/",
+      "probe": {
+        "text": 1811,
+        "elements": 714,
+        "images": 14,
+        "height": 1371
+      },
+      "screenshot": "spike-results\\screens-1797494600\\17.png",
+      "error": null
+    },
+    {
+      "index": 17,
+      "url": "https://github.com/servo/servo",
+      "outcome": "complete",
+      "load_ms": 2062,
+      "title": "GitHub - servo/servo: Servo aims to empower developers with a lightweight, high-performance alternative for embedding web technologies in applications. · GitHub",
+      "final_url": "https://github.com/servo/servo",
+      "probe": {
+        "text": 5695,
+        "elements": 2408,
+        "images": 9,
+        "height": 4622
+      },
+      "screenshot": "spike-results\\screens-1797494600\\18.png",
+      "error": null
+    },
+    {
+      "index": 18,
+      "url": "https://gitlab.com/explore",
+      "outcome": "complete",
+      "load_ms": 2153,
+      "title": "Explore projects · GitLab",
+      "final_url": "https://gitlab.com/explore/projects/active",
+      "probe": {
+        "text": 2334,
+        "elements": 1863,
+        "images": 0,
+        "height": 900
+      },
+      "screenshot": "spike-results\\screens-1797494600\\19.png",
+      "error": null
+    },
+    {
+      "index": 19,
+      "url": "https://crates.io/",
+      "outcome": "complete",
+      "load_ms": 1442,
+      "title": "crates.io: Rust Package Registry",
+      "final_url": "https://crates.io/",
+      "probe": {
+        "text": 5407,
+        "elements": 750,
+        "images": 1,
+        "height": 2824
+      },
+      "screenshot": "spike-results\\screens-1797494600\\20.png",
+      "error": null
+    },
+    {
+      "index": 20,
+      "url": "https://codepen.io/",
+      "outcome": "complete",
+      "load_ms": 3665,
+      "title": "CodePen – Online Code Editor For Building & Deploying Websites",
+      "final_url": "https://codepen.io/",
+      "probe": {
+        "text": 4634,
+        "elements": 1205,
+        "images": 9,
+        "height": 5698
+      },
+      "screenshot": null,
+      "error": "screenshot: timed out"
+    },
+    {
+      "index": 21,
+      "url": "https://www.figma.com/",
+      "outcome": "complete",
+      "load_ms": 1595,
+      "title": "Figma: The collaborative canvas for design, code, and AI",
+      "final_url": "https://www.figma.com/",
+      "probe": {
+        "text": 1344,
+        "elements": 939,
+        "images": 3,
+        "height": 1606
+      },
+      "screenshot": "spike-results\\screens-1797494600\\22.png",
+      "error": null
+    },
+    {
+      "index": 22,
+      "url": "https://www.amazon.in/",
+      "outcome": "complete",
+      "load_ms": 355,
+      "title": "Online Shopping site in India: Shop Online for Mobiles, Books, Watches, Shoes and More - Amazon.in",
+      "final_url": "https://www.amazon.in/",
+      "probe": {
+        "text": 1770,
+        "elements": 804,
+        "images": 16,
+        "height": 1377
+      },
+      "screenshot": "spike-results\\screens-1797494600\\23.png",
+      "error": null
+    },
+    {
+      "index": 23,
+      "url": "https://www.flipkart.com/",
+      "outcome": "complete",
+      "load_ms": 3196,
+      "title": "Online Shopping Site for Mobiles, Electronics, Furniture, Grocery, Lifestyle, Books & More. Best Offers!",
+      "final_url": "https://www.flipkart.com/",
+      "probe": {
+        "text": 1534,
+        "elements": 1475,
+        "images": 76,
+        "height": 2131
+      },
+      "screenshot": "spike-results\\screens-1797494600\\24.png",
+      "error": null
+    },
+    {
+      "index": 24,
+      "url": "https://www.ikea.com/in/en/",
+      "outcome": "complete",
+      "load_ms": 2579,
+      "title": "IKEA India-Affordable home furniture, designs & ideas - IKEA",
+      "final_url": "https://www.ikea.com/in/en/",
+      "probe": null,
+      "screenshot": null,
+      "error": "screenshot: timed out"
+    },
+    {
+      "index": 25,
+      "url": "https://www.reddit.com/",
+      "outcome": "complete",
+      "load_ms": 101,
+      "title": "Reddit - The heart of the internet",
+      "final_url": "https://www.reddit.com/?solution=0cd72792dc9be7790cd72792dc9be779&js_challenge=1&jsc_token=2824be10929bdc604753c70a67a1c3315b764f283a902c3b79832038e7f8d855&jsc_orig_r=",
+      "probe": {
+        "text": 1624,
+        "elements": 1442,
+        "images": 40,
+        "height": 1947
+      },
+      "screenshot": null,
+      "error": "screenshot: timed out"
+    },
+    {
+      "index": 26,
+      "url": "https://x.com/",
+      "outcome": "complete",
+      "load_ms": 2042,
+      "title": "X. It’s what’s happening / X",
+      "final_url": "https://x.com/",
+      "probe": {
+        "text": 346,
+        "elements": 352,
+        "images": 1,
+        "height": 900
+      },
+      "screenshot": "spike-results\\screens-1797494600\\27.png",
+      "error": null
+    },
+    {
+      "index": 27,
+      "url": "https://www.youtube.com/",
+      "outcome": "complete",
+      "load_ms": 8422,
+      "title": "YouTube",
+      "final_url": "https://www.youtube.com/",
+      "probe": {
+        "text": 26,
+        "elements": 1428,
+        "images": 3,
+        "height": 900
+      },
+      "screenshot": "spike-results\\screens-1797494600\\28.png",
+      "error": null
+    },
+    {
+      "index": 28,
+      "url": "https://open.spotify.com/",
+      "outcome": "complete",
+      "load_ms": 3840,
+      "title": "Spotify – Web Player",
+      "final_url": "https://open.spotify.com/",
+      "probe": {
+        "text": 103,
+        "elements": 210,
+        "images": 0,
+        "height": 900
+      },
+      "screenshot": "spike-results\\screens-1797494600\\29.png",
+      "error": null
+    },
+    {
+      "index": 29,
+      "url": "https://www.netflix.com/in/",
+      "outcome": "complete",
+      "load_ms": 4429,
+      "title": "Netflix India – Watch Shows Online, Watch Movies Online",
+      "final_url": "https://www.netflix.com/in/",
+      "probe": {
+        "text": 183,
+        "elements": 396,
+        "images": 2,
+        "height": 900
+      },
+      "screenshot": null,
+      "error": "screenshot: timed out"
+    }
+  ]
+}
