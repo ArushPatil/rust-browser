@@ -19,6 +19,7 @@ Done:
   Before a tab opens or wakes, the browser reckons what one more page costs and puts
   enough of the least used tabs to sleep to stay under 85%; a picked tab then waits (1.5 s
   at most) for that memory to actually come back before it wakes, so its page has room.
+  A new tab asked for then shows in the tab strip at once, asleep, and loads the same way.
 - Engine watchdog (`crates/engine-system/src/hang.rs`): WebView2 calls that wait on
   Edge's browser process are marked; if one waits 20 s, Edge's processes are ended so
   the window unfreezes and the engine restarts with every tab kept. The 1.5 GB self-test
