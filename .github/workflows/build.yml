@@ -50,10 +50,10 @@ jobs:
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
-          $deps = & $dumpbin.FullName /dependents target\release\browser.exe | Out-String
+          $deps = & $dumpbin.FullName /dependents target\release\oxide.exe | Out-String
           Write-Output $deps
           if ($deps -match '(?i)vcruntime|msvcp|webview2loader') {
-            Write-Error "browser.exe needs a DLL that isn't part of Windows"
+            Write-Error "oxide.exe needs a DLL that isn't part of Windows"
             exit 1
           }
 
@@ -64,7 +64,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force shots | Out-Null
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $p = Start-Process -FilePath target\release\browser.exe -ArgumentList '--self-test', "$PWD\shots\selftest-report.json" -PassThru
+          $p = Start-Process -FilePath target\release\oxide.exe -ArgumentList '--self-test', "$PWD\shots\selftest-report.json" -PassThru
           # The self-test asks for pictures of the screen by writing shot-request files.
           while (-not $p.HasExited) {
             foreach ($request in Get-ChildItem shots -Filter 'shot-request-*' -ErrorAction SilentlyContinue) {
@@ -109,7 +109,7 @@ jobs:
         timeout-minutes: 5
         run: |
           foreach ($run in 1, 2) {
-            Start-Process -FilePath target\release\browser.exe -ArgumentList '--startup-time' -Wait
+            Start-Process -FilePath target\release\oxide.exe -ArgumentList '--startup-time' -Wait
             $log = Join-Path $env:LOCALAPPDATA 'Oxide\browser.log'
             Write-Output "Run $($run):"
             Select-String -Path $log -Pattern 'startup:' | ForEach-Object { $_.Line }
@@ -131,7 +131,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force Oxide | Out-Null
-          Copy-Item target\release\browser.exe Oxide\Oxide.exe
+          Copy-Item target\release\oxide.exe Oxide\oxide.exe
           Copy-Item policy.example.json Oxide\
           Copy-Item TESTING.md Oxide\
 
@@ -148,7 +148,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: browser-${{ matrix.name }}
-          path: target/release/browser${{ matrix.exe }}
+          path: target/release/oxide${{ matrix.exe }}
           if-no-files-found: error
 
       - name: Self-test on a 1.5 GB memory budget, like a small laptop
@@ -157,7 +157,7 @@ jobs:
         timeout-minutes: 15
         run: |
           New-Item -ItemType Directory -Force lowmem | Out-Null
-          $p = Start-Process -FilePath target\release\browser.exe -ArgumentList '--self-test', "$PWD\lowmem\lowmem-report.json", '--low-memory' -PassThru
+          $p = Start-Process -FilePath target\release\oxide.exe -ArgumentList '--self-test', "$PWD\lowmem\lowmem-report.json", '--low-memory' -PassThru
           if (-not $p.WaitForExit(600000)) { Write-Warning "low-memory self-test still running after 10 minutes; stopping it"; Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
           if (Test-Path lowmem\lowmem-report.json) { Get-Content lowmem\lowmem-report.json }
           if (Test-Path lowmem\lowmem-report.log) { Select-String -Path lowmem\lowmem-report.log -Pattern 'self-test |memory|Memory:|restart|stopped|ERROR|WARN' | ForEach-Object { $_.Line } }

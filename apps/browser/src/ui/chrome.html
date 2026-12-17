@@ -5,7 +5,9 @@
 <meta name="color-scheme" content="light dark">
 <title>Oxide interface</title>
 <style>
-  /* Heights must add up to ui::HEIGHT (84) in ui.rs: tab strip 40 + toolbar 44. Below
+  /* Heights must add up to ui::HEIGHT (84) in ui.rs: tab strip 40 + toolbar 44. With one
+     tab open the strip goes and the toolbar alone is ui::COMPACT_HEIGHT (52), as Safari
+     shows a single bar until the second tab. Below
      them hangs the suggestion list; the browser grows this view over the page while it
      shows. Design follows Apple's Human Interface Guidelines: semantic colours whose
      hierarchy is opacity, materials with a lit top edge, continuous corners, springs.
@@ -197,6 +199,20 @@
   #edge { position: fixed; top: 0; left: 0; right: 0; height: 4px; cursor: ns-resize; display: none; z-index: 5; }
   body.frameless:not(.maximized) #edge { display: block; }
 
+  /* ---------- One tab: Safari's single bar ---------- */
+  body.compact #strip { display: none; }
+  body.compact #bar { height: 52px; padding: 0 8px; }
+  body.compact.frameless #bar { padding-left: 10px; }
+  body.compact #lights { padding-right: 12px; }
+  body.compact #new { margin: 0 0 0 6px; }
+  #grab-bar { display: none; flex: 0 1 56px; min-width: 8px; align-self: stretch; }
+  body.compact #grab-bar { display: block; }
+  /* The strip arrives with the second tab: a short fade down, never a jump. */
+  @media (prefers-reduced-motion: no-preference) {
+    body.strip-in #strip { animation: strip-in .26s cubic-bezier(.2, .8, .2, 1); }
+  }
+  @keyframes strip-in { from { opacity: 0; transform: translateY(-8px); } }
+
   /* ---------- Toolbar ---------- */
   #bar {
     position: relative; height: 44px; display: flex; align-items: center; gap: 2px;
@@ -338,6 +354,51 @@
   /* The timer never shrinks; the notice's words give way first, its button never. */
   #focus { color: var(--label-2); font-variant-numeric: tabular-nums; flex: none; max-width: none; }
   #notice span { flex: 0 1 auto; }
+  /* The timer opens the Focus menu: how long, or pomodoro. */
+  #focus { padding-left: 4px; }
+  #focus-text {
+    display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 6px 0 8px;
+    border-radius: 11px; color: var(--label-2); font-weight: 500;
+  }
+  #focus-text:hover, #focus-text[aria-expanded="true"] { background: var(--fill-2); color: var(--label); }
+  #focus-text svg { stroke-width: 1.6; opacity: .8; }
+  #focus-dots { display: flex; gap: 3px; }
+  #focus-dots:empty { display: none; }
+  #focus-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--fill-3); }
+  #focus-dots i.done { background: var(--accent); }
+  #focus.break #focus-label { color: #1f8a46; }
+  @media (prefers-color-scheme: dark) { #focus.break #focus-label { color: #6fdc8c; } }
+
+  /* ---------- Focus menu: a card like the suggestion list's, under the timer ---------- */
+  #menu { padding: 5px 0 0; }
+  #menu[hidden] { display: none; }
+  #menu-card {
+    width: 264px; background: var(--surface); border-radius: 14px; padding: 5px;
+    box-shadow: inset 0 0 0 .5px var(--card-rim), var(--specular); transform-origin: 100% 0;
+  }
+  #menu-card .item {
+    width: 100%; height: 32px; display: flex; align-items: center; gap: 9px; padding: 0 9px;
+    border-radius: 9px; text-align: left; color: var(--label); font-size: 13.5px; letter-spacing: -.006em;
+  }
+  #menu-card .item:hover, #menu-card .item:focus-visible { background: var(--accent); color: #fff; box-shadow: none; }
+  #menu-card .item:hover .detail, #menu-card .item:focus-visible .detail { color: rgba(255, 255, 255, .82); }
+  #menu-card .check { width: 13px; flex: none; display: grid; place-items: center; }
+  #menu-card .check svg { width: 11px; height: 11px; stroke-width: 2; opacity: 0; }
+  #menu-card .item.on .check svg { opacity: 1; }
+  #menu-card .item.tall { height: 44px; }
+  #menu-card .lines { display: flex; flex-direction: column; min-width: 0; }
+  #menu-card .detail { color: var(--label-2); font-size: 11.5px; }
+  #menu-card .sep { height: 1px; margin: 5px 9px; background: var(--separator); transform: scaleY(.5); }
+  #menu-card .custom { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+  #menu-card input {
+    width: 52px; height: 24px; border: 0; border-radius: 6px; padding: 0 6px; text-align: right;
+    font: inherit; font-variant-numeric: tabular-nums; color: var(--label); background: var(--fill-1);
+    box-shadow: inset 0 0 0 .5px var(--hairline); outline: none;
+  }
+  #menu-card input:focus { box-shadow: 0 0 0 3px var(--ring); }
+  #menu-card .item.end { color: #d70015; }
+  @media (prefers-color-scheme: dark) { #menu-card .item.end { color: #ff6961; } }
+  #menu-card .item.end:hover { background: #d70015; color: #fff; }
 
   /* A window without the keyboard quiets its controls, as macOS does. */
   body.inactive .tab.active, body.inactive #modes .on { color: var(--label-2); }
@@ -415,6 +476,7 @@
       <svg width="17" height="17" viewBox="0 0 18 18"><path d="M14.6 9.6A5.7 5.7 0 1 1 13 5.1M13.6 2.6v3.2h-3.2"/></svg>
     </button>
     <button id="zoom" title="Reset zoom (Ctrl+0)" hidden>100%</button>
+    <div id="grab-bar"></div>
     <div class="pill" id="notice" hidden>
       <span id="notice-text"></span>
       <button id="notice-open"></button>
@@ -423,7 +485,7 @@
       </button>
     </div>
     <div class="pill" id="focus" hidden>
-      <span id="focus-text"></span>
+      <button id="focus-text" aria-haspopup="menu" aria-expanded="false"><span id="focus-label"></span><span id="focus-dots" aria-hidden="true"></span><svg width="9" height="9" viewBox="0 0 10 10"><path d="M2.5 4l2.5 2.5L7.5 4"/></svg></button>
       <button id="focus-button"></button>
     </div>
     <div id="modes" role="radiogroup" aria-label="Mode">
@@ -435,6 +497,7 @@
     </div>
   </div>
   <div id="suggest" hidden><div id="rows" role="listbox"></div></div>
+  <div id="menu" hidden><div id="menu-card" role="menu" aria-label="Focus timer"></div></div>
 <script>
 "use strict";
 (() => {
@@ -854,8 +917,34 @@
     if (hostEl.textContent !== (host || "")) hostEl.textContent = host || "";
   }
 
+  // One tab: the window buttons and the new-tab button join the toolbar and the strip
+  // goes; a second tab brings the strip back. Moving the nodes keeps their listeners.
+  let compactShown = null;
+  function placeBars() {
+    const compact = !!state.compact;
+    if (compact === compactShown) return false;
+    const first = compactShown === null;
+    compactShown = compact;
+    document.body.classList.toggle("compact", compact);
+    if (compact) {
+      $("bar").prepend($("lights"));
+      $("bar").append($("new"));
+    } else {
+      $("strip").prepend($("lights"));
+      tabsEl.after($("new"));
+    }
+    document.body.classList.toggle("strip-in", !compact && !first);
+    measure();
+    return true;
+  }
+
   function render() {
+    // The tabs appear with the strip itself, so they don't slide in as well.
+    const changed = placeBars();
+    const was = drawn;
+    if (changed) drawn = false;
     renderTabs();
+    if (changed) drawn = was;
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
     if (state.activeId !== shownTab) {
@@ -906,17 +995,34 @@
     }
     const focus = $("focus");
     focus.hidden = state.mode !== "focus";
+    focus.classList.toggle("break", !!state.focusBreak);
+    const dots = $("focus-dots");
+    dots.textContent = "";
     if (state.focusMinutes) {
-      $("focus-text").textContent = state.focusMinutes + " min";
-      focus.title = "Focus: " + state.focusMinutes + " minutes left";
+      const left = state.focusMinutes;
+      $("focus-label").textContent = state.focusBreak ? "Break " + left + " min" : left + " min";
+      focus.title = state.focusBreak
+        ? "Pomodoro break: " + left + " minutes left. Distracting sites are open."
+        : "Focus: " + left + " minutes left" + (state.focusRound ? ", round " + state.focusRound : "");
+      // Pomodoro: four dots, one lit for each round reached in this set of four.
+      if (state.focusRound) {
+        const inSet = ((state.focusRound - 1) % 4) + 1;
+        for (let i = 1; i <= 4; i++) {
+          const dot = document.createElement("i");
+          if (i <= inSet) dot.className = "done";
+          dots.append(dot);
+        }
+      }
       $("focus-button").textContent = "End";
       $("focus-button").dataset.cmd = "end_focus";
     } else {
-      $("focus-text").textContent = "Focus off";
-      focus.title = "";
+      $("focus-label").textContent = "Focus off";
+      focus.title = "Choose how long to focus";
       $("focus-button").textContent = "Start";
       $("focus-button").dataset.cmd = "start_focus";
     }
+    if (state.mode !== "focus") closeMenu();
+    else if (!menuEl.hidden) buildMenu();
 
     // The notice and timer change how wide the field is, but the mode control sits at
     // the end, so its own geometry only changes with the window. Measure, then move.
@@ -929,6 +1035,114 @@
   // ---------- Suggestions as you type ----------
   // `typed` is what was typed, without the part filled in after it.
   const rowsEl = $("rows"), suggestEl = $("suggest");
+
+  // ---------- Focus menu ----------
+  const menuEl = $("menu"), menuCard = $("menu-card");
+  const LENGTHS = [15, 25, 45, 60, 90];
+  const tick = '<span class="check"><svg viewBox="0 0 12 12"><path d="M2.5 6.4l2.3 2.3 4.7-5.2"/></svg></span>';
+  function menuItem(html, on, extra) {
+    const b = document.createElement("button");
+    b.className = "item" + (on ? " on" : "") + (extra ? " " + extra : "");
+    b.setAttribute("role", "menuitemradio");
+    b.setAttribute("aria-checked", on ? "true" : "false");
+    b.innerHTML = tick + html;
+    return b;
+  }
+  function startFocus(minutes, pomodoro) {
+    closeMenu();
+    send({ cmd: "start_focus", minutes, pomodoro });
+  }
+  function buildMenu() {
+    const plan = state.focusPlan || { minutes: 50, pomodoro: false };
+    const keep = document.activeElement && menuCard.contains(document.activeElement)
+      ? document.activeElement.dataset.key : null;
+    menuCard.textContent = "";
+    const head = document.createElement("div");
+    head.className = "head";
+    head.textContent = state.focusMinutes ? "Start again, focusing for" : "Focus for";
+    menuCard.append(head);
+    for (const minutes of LENGTHS) {
+      const b = menuItem("<span></span>", !plan.pomodoro && plan.minutes === minutes);
+      b.lastChild.textContent = minutes + " minutes";
+      b.dataset.key = "m" + minutes;
+      b.addEventListener("click", () => startFocus(minutes, false));
+      menuCard.append(b);
+    }
+    // Any other length, typed in.
+    const custom = !plan.pomodoro && !LENGTHS.includes(plan.minutes);
+    const row = menuItem('<span>Custom</span><span class="custom"><input type="number" min="1" max="240" step="5" aria-label="Minutes"><span>min</span></span>', custom);
+    row.dataset.key = "custom";
+    const input = row.querySelector("input");
+    input.value = String(plan.minutes);
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const minutes = Math.round(Number(input.value));
+        if (minutes >= 1 && minutes <= 240) startFocus(minutes, false);
+        else input.select();
+      }
+    });
+    row.addEventListener("click", () => { input.focus(); input.select(); });
+    menuCard.append(row);
+    const sep = document.createElement("div");
+    sep.className = "sep";
+    menuCard.append(sep);
+    const pomo = menuItem('<span class="lines"><span>Pomodoro</span><span class="detail">25 min focus, 5 min breaks, a long break after 4</span></span>', plan.pomodoro, "tall");
+    pomo.dataset.key = "pomodoro";
+    pomo.addEventListener("click", () => startFocus(null, true));
+    menuCard.append(pomo);
+    if (state.focusMinutes) {
+      const sep2 = document.createElement("div");
+      sep2.className = "sep";
+      menuCard.append(sep2);
+      const end = menuItem("<span>End session</span>", false, "end");
+      end.setAttribute("role", "menuitem");
+      end.addEventListener("click", () => { closeMenu(); send({ cmd: "end_focus" }); });
+      menuCard.append(end);
+    }
+    if (keep) {
+      const again = menuCard.querySelector('[data-key="' + keep + '"]');
+      if (again) again.focus();
+    }
+  }
+  function openMenu() {
+    if (!state || state.mode !== "focus") return;
+    closeSuggest();
+    buildMenu();
+    menuEl.hidden = false;
+    // Under the timer, its right edge on the timer's.
+    const pill = $("focus");
+    const left = placeOf(pill)[0] + pill.offsetWidth - menuCard.offsetWidth;
+    menuCard.style.marginLeft = Math.max(8, Math.min(left, window.innerWidth - menuCard.offsetWidth - 8)) + "px";
+    $("focus-text").setAttribute("aria-expanded", "true");
+    animate(menuCard, [{ opacity: 0, transform: "scale(.96)" }, { opacity: 1, transform: "none" }]);
+    sendHeight();
+    const first = menuCard.querySelector(".item.on") || menuCard.querySelector(".item");
+    if (first) first.focus();
+  }
+  function closeMenu() {
+    if (menuEl.hidden) return;
+    menuEl.hidden = true;
+    $("focus-text").setAttribute("aria-expanded", "false");
+    sendHeight();
+  }
+  menuCard.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); $("focus-text").focus(); return; }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if (e.target.tagName === "INPUT") return;
+    e.preventDefault();
+    const items = [...menuCard.querySelectorAll(".item")];
+    const at = items.indexOf(document.activeElement);
+    const next = (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next].focus();
+  });
+  document.addEventListener("mousedown", (e) => {
+    if (menuEl.hidden) return;
+    if (menuCard.contains(e.target) || $("focus-text").contains(e.target)) return;
+    closeMenu();
+  });
+  window.addEventListener("blur", closeMenu);
   let typed = "", rows = [], sel = -1, deleting = false;
   const icons = {
     search: '<svg width="16" height="16" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg>',
@@ -945,8 +1159,14 @@
   }
   let sentCard = "";
   function sendHeight() {
-    const height = suggestEl.hidden ? 0 : Math.ceil(suggestEl.offsetHeight);
-    const card = height ? placeOf(rowsEl) : null;
+    let height = 0, card = null;
+    if (!suggestEl.hidden) {
+      height = Math.ceil(suggestEl.offsetHeight);
+      card = placeOf(rowsEl);
+    } else if (!menuEl.hidden) {
+      height = Math.ceil(menuEl.offsetHeight);
+      card = placeOf(menuCard);
+    }
     const key = height + " " + card;
     if (key !== sentCard) {
       sentCard = key;
@@ -1120,12 +1340,25 @@
     if (notice && notice.url && notice.action) send({ cmd: notice.action, url: notice.url });
   });
   $("notice-close").addEventListener("click", () => send({ cmd: "dismiss_notice" }));
-  $("focus-button").addEventListener("click", (e) => send({ cmd: e.currentTarget.dataset.cmd }));
+  // Start chooses how long; End ends at once. The timer itself opens the choices too.
+  $("focus-button").addEventListener("click", (e) => {
+    if (e.currentTarget.dataset.cmd === "start_focus") openMenu();
+    else send({ cmd: "end_focus" });
+  });
+  $("focus-text").addEventListener("click", () => (menuEl.hidden ? openMenu() : closeMenu()));
   // Empty tab strip is the window's title bar: drag it to move the window, double-click
   // it to maximize. Without a frameless window, a double-click opens a tab instead.
   const empty = (target) => target === $("strip") || target === tabsEl || target === $("grab") || target === $("lights");
   $("strip").addEventListener("mousedown", (e) => {
     if (e.button !== 0 || !empty(e.target) || !state || !state.frameless) return;
+    e.preventDefault();
+    send({ cmd: e.detail >= 2 ? "window_maximize" : "window_drag" });
+  });
+  // With one tab, the toolbar's own empty space is the title bar.
+  $("bar").addEventListener("mousedown", (e) => {
+    const target = e.target;
+    const blank = target === $("bar") || target === $("grab-bar") || target === $("lights");
+    if (e.button !== 0 || !blank || !state || !state.compact || !state.frameless) return;
     e.preventDefault();
     send({ cmd: e.detail >= 2 ? "window_maximize" : "window_drag" });
   });

@@ -10,6 +10,10 @@ pub const HTML: &str = include_str!("ui/chrome.html");
 /// Height of the tab strip plus toolbar, in logical pixels. Must match `chrome.html`.
 pub const HEIGHT: f64 = 84.0;
 
+/// The interface's height while only one tab is open: one bar, no tab strip, as Safari
+/// does. The strip appears with the second tab.
+pub const COMPACT_HEIGHT: f64 = 52.0;
+
 /// What the interface page asks the browser to do.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -60,8 +64,14 @@ pub enum Command {
     DismissNotice,
     /// Stop blocking distracting sites in Focus before the time is up.
     EndFocus,
-    /// Start a new Focus session.
-    StartFocus,
+    /// Start a new Focus session: `minutes` long, or pomodoro rounds; with neither, the
+    /// plan used last.
+    StartFocus {
+        #[serde(default)]
+        minutes: Option<u32>,
+        #[serde(default)]
+        pomodoro: bool,
+    },
     /// Bookmark the page showing, or remove its bookmark.
     ToggleBookmark,
     /// Someone is typing in the address bar: send suggestions for `text`.
@@ -186,6 +196,12 @@ pub struct State {
     pub notice: Option<Notice>,
     /// Minutes left in the Focus session, shown in Focus mode.
     pub focus_minutes: Option<u32>,
+    /// A pomodoro break: nothing is blocked until it ends.
+    pub focus_break: bool,
+    /// The pomodoro round, while pomodoro runs.
+    pub focus_round: Option<u32>,
+    /// The plan the next session runs with, for the Focus menu's ticks.
+    pub focus_plan: Option<crate::focus::Plan>,
     /// Whether the page showing is bookmarked; `None` hides the star (no web page, or a
     /// mode that keeps nothing).
     pub bookmarked: Option<bool>,
@@ -194,6 +210,8 @@ pub struct State {
     pub maximized: bool,
     /// The window has keyboard focus (the window buttons grey out when it hasn't).
     pub window_active: bool,
+    /// One tab open: the interface shows one bar and no tab strip.
+    pub compact: bool,
 }
 
 impl State {
@@ -361,7 +379,7 @@ nav i{width:56px;height:56px;display:grid;place-items:center;font-style:normal;f
 @supports (corner-shape:squircle){nav i{border-radius:26px;corner-shape:squircle}}
 nav a:hover i{background:var(--glass-hover)}
 nav span{max-width:92px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
-</style></head><body><main><header class="in"><svg class="logo" viewBox="0 0 1024 1024" aria-hidden="true"><defs><linearGradient id="og" x1=".1" y1="0" x2=".4" y2="1"><stop offset="0" stop-color="#40c4ce"/><stop offset="1" stop-color="#0d5484"/></linearGradient><linearGradient id="os" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".17"/><stop offset=".6" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="om"><rect width="1024" height="1024" fill="#fff"/><circle cx="691" cy="351" r="112" fill="#000"/></mask></defs><path d="M954 512 954 660 952 708 951 742 948 769 944 793 940 813 935 831 929 847 923 861 915 874 906 886 897 897 886 906 874 915 861 923 847 929 831 935 813 940 793 944 769 948 742 951 708 952 660 954 512 954 364 954 316 952 282 951 255 948 231 944 211 940 193 935 177 929 163 923 150 915 138 906 127 897 118 886 109 874 101 861 95 847 89 831 84 813 80 793 76 769 73 742 72 708 70 660 70 512 70 364 72 316 73 282 76 255 80 231 84 211 89 193 95 177 101 163 109 150 118 138 127 127 138 118 150 109 163 101 177 95 193 89 211 84 231 80 255 76 282 73 316 72 364 70 512 70 660 70 708 72 742 73 769 76 793 80 813 84 831 89 847 95 861 101 874 109 886 118 897 127 906 138 915 150 923 163 929 177 935 193 940 211 944 231 948 255 951 282 952 316 954 364Z" fill="url(#og)"/><path d="M954 512 954 660 952 708 951 742 948 769 944 793 940 813 935 831 929 847 923 861 915 874 906 886 897 897 886 906 874 915 861 923 847 929 831 935 813 940 793 944 769 948 742 951 708 952 660 954 512 954 364 954 316 952 282 951 255 948 231 944 211 940 193 935 177 929 163 923 150 915 138 906 127 897 118 886 109 874 101 861 95 847 89 831 84 813 80 793 76 769 73 742 72 708 70 660 70 512 70 364 72 316 73 282 76 255 80 231 84 211 89 193 95 177 101 163 109 150 118 138 127 127 138 118 150 109 163 101 177 95 193 89 211 84 231 80 255 76 282 73 316 72 364 70 512 70 660 70 708 72 742 73 769 76 793 80 813 84 831 89 847 95 861 101 874 109 886 118 897 127 906 138 915 150 923 163 929 177 935 193 940 211 944 231 948 255 951 282 952 316 954 364Z" fill="url(#os)"/><circle cx="512" cy="512" r="241" fill="none" stroke="#fff" stroke-width="118" mask="url(#om)"/><circle cx="691" cy="351" r="73" fill="#fff"/></svg><h1>Oxide</h1></header><form class="in d1" action="https://www.google.com/search" method="get"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg><input class="glass round" name="q" placeholder="Search Google" autocomplete="off" autofocus></form><!--tiles--></main></body></html>"##;
+</style></head><body><main><header class="in"><svg class="logo" viewBox="0 0 1024 1024" aria-hidden="true"><defs><linearGradient id="og" x1=".15" y1="0" x2=".35" y2="1"><stop offset="0" stop-color="#6ee2de"/><stop offset=".45" stop-color="#26a6ba"/><stop offset="1" stop-color="#0a5684"/></linearGradient><linearGradient id="ow" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#c4ecf2"/></linearGradient><mask id="om"><rect width="1024" height="1024" fill="#fff"/><circle cx="665" cy="372" r="89" fill="#000"/></mask></defs><path d="M924 500 924 642 922 687 920 720 918 746 914 768 909 787 904 804 898 820 891 833 882 845 873 856 863 866 851 875 839 882 824 889 808 895 790 900 770 904 746 907 717 909 679 911 620 912 404 912 345 911 307 909 278 907 254 904 234 900 216 895 200 889 185 882 173 875 161 866 151 856 142 845 133 833 126 820 120 804 115 787 110 768 106 746 104 720 102 687 100 642 100 500 100 358 102 313 104 280 106 254 110 232 115 213 120 196 126 180 133 167 142 155 151 144 161 134 173 125 185 118 200 111 216 105 234 100 254 96 278 93 307 91 345 89 404 88 620 88 679 89 717 91 746 93 770 96 790 100 808 105 824 111 839 118 851 125 863 134 873 144 882 155 891 167 898 180 904 196 909 213 914 232 918 254 920 280 922 313 924 358Z" fill="url(#og)"/><circle cx="512" cy="525" r="216" fill="none" stroke="url(#ow)" stroke-width="128" mask="url(#om)"/><circle cx="665" cy="372" r="61" fill="url(#ow)"/></svg><h1>Oxide</h1></header><form class="in d1" action="https://www.google.com/search" method="get"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg><input class="glass round" name="q" placeholder="Search Google" autocomplete="off" autofocus></form><!--tiles--></main></body></html>"##;
 
 const BANK_TAB_HTML: &str = r##"<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="rust-browser-new-tab"><title>Bank mode</title><style>
 :root{color-scheme:light dark;--bg:#f5f5f7;--fg:#1d1d1f;--muted:#6e6e73;--glass:rgba(255,255,255,.72);--glass-hover:rgba(255,255,255,.9);--edge:rgba(0,0,0,.08);--accent:#1a7f37;--glow:rgba(52,199,89,.14);--shadow:0 1px 2px rgba(0,0,0,.04),0 10px 30px rgba(0,0,0,.07);--spec:inset 0 1px 0 rgba(255,255,255,.75)}
@@ -455,9 +473,13 @@ mod tests {
             open_modes: vec![Mode::Everyday, Mode::Bank],
             notice: None,
             focus_minutes: None,
+            focus_break: false,
+            focus_round: None,
+            focus_plan: None,
             bookmarked: None,
             frameless: true,
             maximized: false,
+            compact: true,
             window_active: true,
         };
         let script = state.script();

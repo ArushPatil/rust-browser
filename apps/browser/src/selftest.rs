@@ -197,6 +197,8 @@ pub struct SelfTest {
     ids: Vec<u64>,
     /// How long each sleeping tab took, from being picked to its page fully loaded.
     times: Vec<u128>,
+    /// The Focus plan the person had before the Focus menu step changed it.
+    plan: Option<crate::focus::Plan>,
 }
 
 /// A sleeping tab must be back at its page within these, or the check fails.
@@ -233,6 +235,7 @@ impl SelfTest {
             base: format!("http://127.0.0.1:{port}"),
             list_height: 0,
             text: String::new(),
+            plan: None,
             began,
             step: 0,
             step_began: Instant::now(),
@@ -314,6 +317,7 @@ impl SelfTest {
                 "the mode switch's glass slides, then rests",
                 Self::mode_glass,
             ),
+            ("the Focus timer's menu starts a pomodoro", Self::focus_menu),
             ("YouTube's ads are taken out", Self::youtube),
             ("Focus blocks distracting sites", Self::focus),
             ("Bank opens sealed and refuses other sites", Self::bank),
@@ -771,6 +775,16 @@ impl SelfTest {
         if tabs != 1 || engine_tabs != 1 || !r.space.asleep.is_empty() {
             return Progress::Fail(format!("tabs left behind: {detail}"));
         }
+        // One tab left: the interface is back to Safari's single bar.
+        r.sync_interface();
+        let top = r.page_bounds().y;
+        let one_bar = (crate::ui::COMPACT_HEIGHT * r.main.scale_factor()).round() as i32;
+        if !r.compact || top != one_bar {
+            return Progress::Fail(format!(
+                "with one tab the interface should be one bar ({one_bar} px), but the page starts at {top} px"
+            ));
+        }
+        let detail = format!("{detail}; one bar again ({top} px)");
         if kept > 200 * 1024 * 1024 {
             return Progress::Fail(format!("memory didn't come back: {detail}"));
         }
@@ -807,6 +821,13 @@ impl SelfTest {
                 Progress::Wait
             }
             3 if self.after(3) => {
+                let top = r.page_bounds().y;
+                let two_rows = (ui::HEIGHT * r.main.scale_factor()).round() as i32;
+                if r.compact || top != two_rows {
+                    return Progress::Fail(format!(
+                        "with two tabs the tab row should show ({two_rows} px), but the page starts at {top} px"
+                    ));
+                }
                 self.screenshot("3-new-tab");
                 self.stage = 4;
                 self.mark = Instant::now();
@@ -1438,6 +1459,65 @@ impl SelfTest {
                 }
             }
             3 | 4 if self.after(10) => Progress::Fail("couldn't get back to Everyday".into()),
+            _ => Progress::Wait,
+        }
+    }
+
+    /// Opens the Focus timer's menu from the toolbar, picks pomodoro, and checks the menu
+    /// showed as a card over the page and the session runs its first 25 minute round.
+    fn focus_menu(&mut self, r: &mut Running) -> Progress {
+        const OPEN: &str = "document.getElementById('focus-text').click();";
+        const POMODORO: &str = "document.querySelector('#menu-card .item.tall').click();";
+        match self.stage {
+            0 => {
+                self.plan = Some(r.rules.focus.plan());
+                r.switch_mode(Mode::Focus);
+                self.stage = 1;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 if r.space.mode == Mode::Focus && self.after(2) => {
+                r.chrome.run_script(OPEN);
+                self.stage = 2;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 if self.after(10) => Progress::Fail("Focus didn't open".into()),
+            2 if r.chrome_shape.is_some() && self.after(1) => {
+                self.screenshot("9-focus-menu");
+                let card = r.chrome_shape.map(|shape| shape.card).unwrap_or_default();
+                self.text = format!("menu card {}x{} px", card.width, card.height);
+                r.chrome.run_script(POMODORO);
+                self.stage = 3;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            2 if self.after(6) => Progress::Fail("the Focus menu didn't open over the page".into()),
+            3 if self.after(2) => {
+                let round = r.rules.focus.round();
+                let left = r.rules.focus_minutes_left();
+                let blocking = r.rules.focus.blocking();
+                let closed = r.chrome_shape.is_none();
+                // Put back the plan the person had and leave Focus as it was found.
+                if let Some(plan) = self.plan.take() {
+                    r.rules.focus.start_with(plan);
+                }
+                r.rules.end_focus();
+                r.switch_mode(Mode::Everyday);
+                let detail = format!(
+                    "{}; pomodoro round {round:?}, {left:?} minutes left, blocking: {blocking}, menu closed: {closed}",
+                    std::mem::take(&mut self.text)
+                );
+                if round == Some(1)
+                    && left == Some(crate::focus::POMODORO_WORK)
+                    && blocking
+                    && closed
+                {
+                    Progress::Pass(detail)
+                } else {
+                    Progress::Fail(detail)
+                }
+            }
             _ => Progress::Wait,
         }
     }

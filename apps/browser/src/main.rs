@@ -11,6 +11,7 @@ mod activity;
 mod address;
 mod app;
 mod bookmarks;
+mod focus;
 mod history;
 mod modes;
 mod policy;

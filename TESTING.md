@@ -2,7 +2,7 @@
 
 ## Run it
 
-1. Unzip `Oxide-windows.zip` anywhere and double-click `Oxide.exe`. Nothing
+1. Unzip `Oxide-windows.zip` anywhere and double-click `oxide.exe`. Nothing
    needs installing: Windows 10 and 11 already have Edge's WebView2 engine, which the
    browser uses to draw pages.
 2. If Windows SmartScreen says "Windows protected your PC", choose More info, then Run
@@ -12,7 +12,7 @@
 
 Open a terminal in the folder and run:
 
-    Oxide.exe --self-test
+    oxide.exe --self-test
 
 A window opens and the browser tests itself: bookmarks, 20 busy tabs, tab suspend and
 sleep, memory coming back, quick open and close, pop-ups, a download, the lookalike and
@@ -24,7 +24,7 @@ checks need the internet; offline they show as skipped.
 
 To see how it copes on a small laptop, run:
 
-    Oxide.exe --self-test lowmem-report.json --low-memory
+    oxide.exe --self-test lowmem-report.json --low-memory
 
 This gives the browser only 1.5 GB of memory (like a 4 GB laptop once Windows has its
 share), opens 40 heavy tabs, runs a page that eats all the memory it can, and stops
@@ -107,4 +107,4 @@ zoom, Ctrl+F find, Ctrl+P print, Ctrl+Shift+N Private.
 
 Copy `policy.example.json` to `%ProgramData%\Oxide\policy.json` (whole PC) and edit
 it to set each mode's rules. Bank mode's signed activity log is in
-`%LOCALAPPDATA%\Oxide\Logs`; check it with `Oxide.exe --verify-log`.
+`%LOCALAPPDATA%\Oxide\Logs`; check it with `oxide.exe --verify-log`.

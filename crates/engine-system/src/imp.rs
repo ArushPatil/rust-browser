@@ -125,6 +125,7 @@ fn build_tab(
     let mut builder = builder
         .with_bounds(rect(shared.bounds.get()))
         .with_visible(visible)
+        .with_background_color(crate::page_background())
         .with_on_page_load_handler(move |event, url| {
             let Some(shared) = load.upgrade() else { return };
             let started = matches!(event, PageLoadEvent::Started);
@@ -414,7 +415,10 @@ impl SystemEngine {
     /// WebView2 to keep their memory low, and are suspended later in [`Self::tidy`].
     fn show_only(&mut self, tab: Option<TabId>) {
         let now = Instant::now();
-        for (id, webview) in &self.webviews {
+        // Show the new tab first and hide the rest after, so no frame shows no tab at all.
+        let mut views: Vec<_> = self.webviews.iter().collect();
+        views.sort_by_key(|(id, _)| Some(**id) != tab);
+        for (id, webview) in views {
             let show = self.visible && Some(*id) == tab;
             if let Err(error) = webview.set_visible(show) {
                 log::warn!("set_visible({show}) on {id}: {error}");
@@ -428,6 +432,14 @@ impl SystemEngine {
             } else {
                 self.hidden_since.entry(*id).or_insert(now);
             }
+        }
+    }
+
+    /// Repaints every tab's background in the current theme (see [`crate::set_dark_theme`]).
+    pub fn apply_theme(&self) {
+        let colour = crate::page_background();
+        for webview in self.webviews.values() {
+            let _ = webview.set_background_color(colour);
         }
     }
 
@@ -514,13 +526,15 @@ impl Engine for SystemEngine {
             .webviews
             .remove(&tab)
             .ok_or(EngineError::NoSuchTab(tab))?;
+        // The next tab shows before this one goes, so the window never shows bare for a
+        // frame between them.
+        if let Some(next) = self.order.remove(tab) {
+            self.show_only(Some(next));
+        }
         drop(webview);
         self.shared.info.borrow_mut().remove(&tab);
         self.hidden_since.remove(&tab);
         self.suspended.remove(&tab);
-        if let Some(next) = self.order.remove(tab) {
-            self.show_only(Some(next));
-        }
         Ok(())
     }
 

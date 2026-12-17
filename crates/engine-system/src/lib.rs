@@ -43,5 +43,36 @@ pub struct Shape {
     pub radius: u32,
 }
 
+static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets whether Windows shows apps dark. Views paint their background in the matching
+/// colour until their page draws, so a new tab never flashes white in dark mode.
+pub fn set_dark_theme(dark: bool) {
+    DARK.store(dark, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether views paint the dark background.
+pub fn dark_theme() -> bool {
+    DARK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What a tab paints before its page draws: the new-tab page's own background.
+pub fn page_background() -> (u8, u8, u8, u8) {
+    if dark_theme() {
+        (12, 14, 17, 255)
+    } else {
+        (245, 245, 247, 255)
+    }
+}
+
+/// What the interface paints before its page draws: the toolbar's colour.
+pub fn chrome_background() -> (u8, u8, u8, u8) {
+    if dark_theme() {
+        (35, 35, 38, 255)
+    } else {
+        (238, 238, 241, 255)
+    }
+}
+
 /// True where this crate provides a working [`SystemEngine`].
 pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));

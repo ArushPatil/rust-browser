@@ -11,7 +11,7 @@ conventions, and [SETUP.md](SETUP.md) for setup on a new machine.
 ## Quick start
 
 No build: download the `browser-windows` or `browser-macos` artifact from the latest run
-on the repo's **Actions** tab, unzip it and run `browser.exe` (Windows) or `./browser`
+on the repo's **Actions** tab, unzip it and run `oxide.exe` (Windows) or `./oxide`
 (macOS). To build it yourself (a few minutes):
 
 ```sh

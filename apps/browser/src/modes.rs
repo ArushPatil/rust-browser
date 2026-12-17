@@ -101,8 +101,8 @@ pub struct Rules {
     pub bank_sites: SiteList,
     /// Sites a Focus session blocks: [`DISTRACTING_SITES`] plus `RUST_BROWSER_FOCUS_BLOCK`.
     pub distracting: SiteList,
-    focus_until: Cell<Option<Instant>>,
-    focus_length: Duration,
+    /// Focus mode's timer: a plain session or pomodoro rounds.
+    pub focus: crate::focus::Timer,
     /// Hosts seen over https this run; plain http to them later is a downgrade.
     secure_hosts: RefCell<HashSet<String>>,
     /// Hosts the user chose to open despite a warning.
@@ -184,8 +184,7 @@ impl Rules {
         Self {
             bank_sites,
             distracting,
-            focus_until: Cell::new(None),
-            focus_length: focus_length(policy.focus.minutes),
+            focus: crate::focus::Timer::load(focus_length(policy.focus.minutes)),
             secure_hosts: RefCell::default(),
             allowed: RefCell::default(),
             upgraded: RefCell::default(),
@@ -392,35 +391,23 @@ impl Rules {
         }
     }
 
-    /// Starts a Focus session unless one is running.
+    /// Starts a Focus session with the saved plan unless one is running.
     pub fn start_focus(&self) {
-        if self.focus_left().is_none() {
-            self.focus_until
-                .set(Some(Instant::now() + self.focus_length));
-            log::info!(
-                "Focus session started: distracting sites blocked for {} minutes",
-                self.focus_length.as_secs() / 60
-            );
-        }
+        self.focus.start();
     }
 
     pub fn end_focus(&self) {
-        if self.focus_until.take().is_some() {
-            log::info!("Focus session ended");
-        }
+        self.focus.end();
     }
 
-    /// Time left in the Focus session, if one is running.
+    /// Time left in the Focus session's current phase, if one is running.
     pub fn focus_left(&self) -> Option<Duration> {
-        let until = self.focus_until.get()?;
-        let left = until.checked_duration_since(Instant::now())?;
-        (!left.is_zero()).then_some(left)
+        self.focus.left()
     }
 
-    /// Whole minutes left in the Focus session, rounded up, for the toolbar.
+    /// Whole minutes left in the Focus session's current phase, for the toolbar.
     pub fn focus_minutes_left(&self) -> Option<u32> {
-        self.focus_left()
-            .map(|left| left.as_secs().div_ceil(60).max(1) as u32)
+        self.focus.minutes_left()
     }
 
     /// Why Bank mode won't open `url`, or `None` if it may.
@@ -439,6 +426,9 @@ impl Rules {
 
     /// Why Focus mode won't open `url` right now, or `None` if it may.
     pub fn focus_check(&self, url: &str) -> Option<String> {
+        if !self.focus.blocking() {
+            return None;
+        }
         let minutes = self.focus_minutes_left()?;
         let host = host_of(url)?;
         self.distracting.contains(&host).then(|| {
@@ -760,7 +750,7 @@ mod tests {
         let mut rules = Rules::from_policy(loaded);
         rules.bank_sites = SiteList::new(BANK_SITES);
         rules.distracting = SiteList::new(DISTRACTING_SITES);
-        rules.focus_length = Duration::from_secs(60);
+        rules.focus = crate::focus::Timer::new(Duration::from_secs(60));
         rules
     }
 

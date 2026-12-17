@@ -65,6 +65,7 @@ impl ChromeView {
         let webview = builder
             .with_html(html)
             .with_bounds(rect(bounds))
+            .with_background_color(crate::chrome_background())
             .with_ipc_handler(move |request| on_message(request.into_body()))
             // The interface page has no links; refuse anything that would replace it.
             .with_navigation_handler(|url| {
@@ -110,6 +111,13 @@ impl ChromeView {
         if let Err(error) = self.webview.set_bounds(rect(bounds)) {
             log::warn!("interface set_bounds: {error}");
         }
+    }
+
+    /// Repaints the interface's background in the current theme.
+    pub fn apply_theme(&self) {
+        let _ = self
+            .webview
+            .set_background_color(crate::chrome_background());
     }
 
     /// Asks WebView2 to keep the interface's memory low while the window is minimized or

@@ -558,6 +558,8 @@ struct Running {
     occluded: bool,
     /// A page is full screen: it fills the window and the interface is hidden.
     fullscreen: bool,
+    /// One tab open, so the interface is the one-bar [`ui::COMPACT_HEIGHT`].
+    compact: bool,
     next_pressure: Instant,
     /// A tab picked while asleep that waits for memory the browser just freed to be
     /// handed back: (tab id, the memory level to wait for, when to wake it anyway,
@@ -584,7 +586,12 @@ impl Running {
         if self.fullscreen {
             return 0;
         }
-        (ui::HEIGHT * self.main.scale_factor()).round() as u32
+        let height = if self.compact {
+            ui::COMPACT_HEIGHT
+        } else {
+            ui::HEIGHT
+        };
+        (height * self.main.scale_factor()).round() as u32
     }
 
     fn page_bounds(&self) -> Bounds {
@@ -1651,7 +1658,17 @@ impl Running {
             }
             C::DismissNotice => self.notice = None,
             C::EndFocus => self.rules.end_focus(),
-            C::StartFocus => self.rules.start_focus(),
+            C::StartFocus { minutes, pomodoro } => {
+                if minutes.is_none() && !pomodoro {
+                    self.rules.start_focus();
+                } else {
+                    let plan = self.rules.focus.plan();
+                    self.rules.focus.start_with(crate::focus::Plan {
+                        minutes: minutes.unwrap_or(plan.minutes),
+                        pomodoro,
+                    });
+                }
+            }
             C::ToggleBookmark => {
                 if let Some(tab) = active
                     && keeps_bookmarks(self.space.mode)
@@ -1809,7 +1826,9 @@ impl Running {
         let bookmarked = (keeps_bookmarks(self.space.mode)
             && crate::bookmarks::can_bookmark(&address))
         .then(|| self.bookmarks.contains(&address));
+        let compact = views.len() < 2;
         let state = ui::State {
+            compact,
             tabs: views,
             address,
             can_go_back: info.can_go_back,
@@ -1827,11 +1846,22 @@ impl Running {
             focus_minutes: (self.space.mode == Mode::Focus)
                 .then(|| self.rules.focus_minutes_left())
                 .flatten(),
+            focus_break: self.space.mode == Mode::Focus
+                && self.rules.focus.phase() == Some(crate::focus::Phase::Break),
+            focus_round: (self.space.mode == Mode::Focus)
+                .then(|| self.rules.focus.round())
+                .flatten(),
+            focus_plan: (self.space.mode == Mode::Focus).then(|| self.rules.focus.plan()),
         };
         // Nothing to draw while the interface is hidden; it gets the state when it's back.
         if !self.fullscreen && self.shown.as_ref() != Some(&state) {
             self.chrome.run_script(&state.script());
             self.shown = Some(state);
+        }
+        // The tab strip comes and goes with the second tab: the page moves to match.
+        if compact != self.compact {
+            self.compact = compact;
+            self.relayout();
         }
         if self.shown_title != window_title {
             self.main.set_title(&window_title);
@@ -1997,7 +2027,10 @@ impl App {
         let frameless = platform::merge_title_bar(native_handle(&main));
         let scale = main.scale_factor();
         let size = main.inner_size();
-        let chrome_height = (ui::HEIGHT * scale).round() as u32;
+        // Views paint the window's theme until their page draws, so nothing flashes white.
+        engine_system::set_dark_theme(main.theme() == Some(winit::window::Theme::Dark));
+        // One tab to begin with: the one-bar interface. The first update corrects it.
+        let chrome_height = (ui::COMPACT_HEIGHT * scale).round() as u32;
         let page = Bounds {
             x: 0,
             y: chrome_height as i32,
@@ -2071,6 +2104,7 @@ impl App {
             next_memory_log: now + Duration::from_secs(30),
             occluded: false,
             fullscreen: false,
+            compact: true,
             next_pressure: now + pressure_every(),
             pending_wake: None,
             last_relief: None,
@@ -2204,6 +2238,26 @@ impl ApplicationHandler<UserEvent> for App {
             .flatten()
             .map(|left| now + Duration::from_millis(left.as_millis() as u64 % 60_000 + 50));
         if focus.is_some() {
+            // A pomodoro round or break began by itself: say so, and ask for a glance.
+            if let Some(phase) = running.rules.focus.take_news() {
+                let text = match phase {
+                    crate::focus::Phase::Break => format!(
+                        "Break time: distracting sites are open for {} minutes",
+                        running.rules.focus_minutes_left().unwrap_or(0)
+                    ),
+                    crate::focus::Phase::Focus => {
+                        "Back to focus: distracting sites are blocked again".to_owned()
+                    }
+                };
+                running.notice = Some(ui::Notice {
+                    text,
+                    url: None,
+                    action: None,
+                });
+                running
+                    .main
+                    .request_user_attention(Some(winit::window::UserAttentionType::Informational));
+            }
             running.sync_interface();
         }
         running.finish_pending_wake();
@@ -2255,6 +2309,14 @@ impl ApplicationHandler<UserEvent> for App {
                 running.occluded = occluded;
                 running.space.system.set_visible(!occluded);
                 running.chrome.set_low_memory(occluded);
+            }
+            WindowEvent::ThemeChanged(theme) => {
+                engine_system::set_dark_theme(theme == winit::window::Theme::Dark);
+                running.chrome.apply_theme();
+                running.space.system.apply_theme();
+                for space in &running.parked {
+                    space.system.apply_theme();
+                }
             }
             WindowEvent::Focused(focused) => running.window_active = focused,
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),

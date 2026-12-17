@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+# The program is oxide.exe (oxide on macOS), named for the browser.
+[[bin]]
+name = "oxide"
+path = "src/main.rs"
+
 [dependencies]
 anyhow.workspace = true
 content-filter.workspace = true

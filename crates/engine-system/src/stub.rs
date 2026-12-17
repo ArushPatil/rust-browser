@@ -40,6 +40,9 @@ impl SystemEngine {
     /// Does nothing on this platform.
     pub fn set_filter_hooks(&mut self, _hooks: engine_api::FilterHooks) {}
 
+    /// Does nothing on this platform.
+    pub fn apply_theme(&self) {}
+
     /// How many tabs are suspended now.
     pub fn suspended_count(&self) -> usize {
         0
@@ -127,6 +130,8 @@ impl ChromeView {
     pub fn set_shape(&self, _shape: Option<crate::Shape>) {}
 
     pub fn set_low_memory(&self, _low: bool) {}
+
+    pub fn apply_theme(&self) {}
 
     pub fn run_script(&self, _script: &str) {
         match self.never {}
