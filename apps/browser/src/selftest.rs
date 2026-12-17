@@ -1746,6 +1746,15 @@ impl SelfTest {
                             .is_none_or(|info| info.crashed.is_some())
                 });
                 if r.page_crashes > crashes || r.engine_restarts > restarts || hog_stopped {
+                    self.text = if r.page_crashes > crashes || r.engine_restarts > restarts {
+                        format!(
+                            "{} page crashes, {} engine restarts",
+                            r.page_crashes - crashes,
+                            r.engine_restarts - restarts
+                        )
+                    } else {
+                        "its tab shows the page crashed".to_owned()
+                    };
                     // Close the page that eats memory, as the user would.
                     if let Some(&id) = self.ids.first()
                         && r.space.tabs.get(id).is_some()
@@ -1776,12 +1785,10 @@ impl SelfTest {
                 let info = Self::active_info(r).unwrap_or_default();
                 let healthy = info.load == Some(LoadState::Complete) && info.crashed.is_none();
                 let pressure = super::memory_pressure().unwrap_or(0);
-                let (crashes, restarts, _) = self.saved;
                 let detail = format!(
-                    "its process gave out ({} page crashes, {} engine restarts); 5 s after \
-                     closing it memory was {pressure}% of the budget",
-                    r.page_crashes - crashes,
-                    r.engine_restarts - restarts
+                    "its process gave out ({}); 5 s after closing it memory was {pressure}% of \
+                     the budget",
+                    self.text
                 );
                 if healthy {
                     Progress::Pass(detail)

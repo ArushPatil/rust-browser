@@ -17,7 +17,7 @@
     --chrome-top: #f7f7f9;
     --chrome: #eeeef1;
     --separator: rgba(60, 60, 67, .16);
-    --hairline: rgba(0, 0, 0, .09); --card-rim: rgba(0, 0, 0, .14);
+    --hairline: rgba(0, 0, 0, .09); --card-rim: rgba(0, 0, 0, .2);
     --label: #1d1d1f;
     --label-2: rgba(60, 60, 67, .74);
     --label-3: rgba(60, 60, 67, .36);
@@ -214,7 +214,7 @@
   /* The address field: the site's name centred while nobody types, as in Safari; the
      whole address, left-aligned and selected, the moment someone clicks. */
   #field {
-    position: relative; flex: 1; min-width: 200px; height: 32px; margin: 0 8px;
+    position: relative; flex: 1; min-width: 240px; height: 32px; margin: 0 8px;
     display: flex; align-items: center; overflow: hidden;
     background: var(--field); border-radius: 10px;
     box-shadow: var(--specular), inset 0 0 0 .5px var(--hairline);
@@ -231,6 +231,7 @@
   #address:not(:focus) { text-align: center; }
   #address::selection { background: var(--ring); }
   #field.idle #address { color: transparent; caret-color: transparent; }
+  #field.idle #address::selection { background: transparent; color: transparent; }
   #pretty {
     position: absolute; inset: 0 40px; display: none; align-items: center; justify-content: center;
     gap: 5px; pointer-events: none; font-size: 13.5px; letter-spacing: -.006em; white-space: nowrap; overflow: hidden;
@@ -326,7 +327,7 @@
     height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 3px 0 12px;
     margin: 0 2px; border-radius: 14px; background: var(--fill-1);
     box-shadow: inset 0 0 0 .5px var(--hairline);
-    flex: 0 1 auto; min-width: 110px; max-width: 40%; white-space: nowrap;
+    flex: 0 1 auto; min-width: 0; max-width: 36%; white-space: nowrap;
   }
   .pill[hidden] { display: none; }
   .pill span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -334,7 +335,9 @@
   .pill button:hover { background: var(--fill-2); }
   .pill button.x { width: 22px; padding: 0; display: grid; place-items: center; color: var(--label-2); }
   #notice { background: rgba(255, 179, 0, .13); box-shadow: inset 0 0 0 .5px rgba(214, 150, 0, .45); }
-  #focus { color: var(--label-2); font-variant-numeric: tabular-nums; }
+  /* The timer never shrinks; the notice's words give way first, its button never. */
+  #focus { color: var(--label-2); font-variant-numeric: tabular-nums; flex: none; max-width: none; }
+  #notice span { flex: 0 1 auto; }
 
   /* A window without the keyboard quiets its controls, as macOS does. */
   body.inactive .tab.active, body.inactive #modes .on { color: var(--label-2); }
@@ -904,11 +907,13 @@
     const focus = $("focus");
     focus.hidden = state.mode !== "focus";
     if (state.focusMinutes) {
-      $("focus-text").textContent = state.focusMinutes + " min left";
+      $("focus-text").textContent = state.focusMinutes + " min";
+      focus.title = "Focus: " + state.focusMinutes + " minutes left";
       $("focus-button").textContent = "End";
       $("focus-button").dataset.cmd = "end_focus";
     } else {
       $("focus-text").textContent = "Focus off";
+      focus.title = "";
       $("focus-button").textContent = "Start";
       $("focus-button").dataset.cmd = "start_focus";
     }
