@@ -395,7 +395,7 @@ pub struct Setup {
 }
 
 /// Where sealed modes keep their WebView2 folders while they're open.
-fn sealed_root() -> PathBuf {
+pub fn sealed_root() -> PathBuf {
     platform::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("Sealed")
@@ -406,9 +406,12 @@ pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
         let rules = rules.clone();
         Rc::new(move |url: &str| rules.check(mode, url))
     };
-    let sealed_dir = mode
-        .sealed()
-        .then(|| sealed_root().join(format!("{}-{}", mode.label(), std::process::id())));
+    let sealed_dir = mode.sealed().then(|| {
+        // A new folder each time: the last session's folder may still be being deleted.
+        static OPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        sealed_root().join(format!("{}-{}-{n}", mode.label(), std::process::id()))
+    });
     match mode {
         Mode::Everyday => Setup {
             profile: Profile {
@@ -470,6 +473,13 @@ pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
 /// the background, and [`finish_wipes`] waits for it before the browser quits.
 pub struct Wipe(PathBuf);
 
+impl Wipe {
+    /// The folder this deletes.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
 static WIPES: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 impl Drop for Wipe {
@@ -524,11 +534,18 @@ pub fn wipe_leftovers() {
     let Ok(entries) = std::fs::read_dir(sealed_root()) else {
         return;
     };
-    let own = format!("-{}", std::process::id());
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if path.is_dir() && !name.ends_with(&own) {
+        // Folders are named <mode>-<pid>-<n>; leave those of a browser still running.
+        let owner = name
+            .split('-')
+            .nth(1)
+            .and_then(|pid| pid.parse::<u32>().ok());
+        let running = owner.is_some_and(|pid| {
+            pid == std::process::id() || platform::process_alive(pid).unwrap_or(false)
+        });
+        if path.is_dir() && !running {
             let _ = std::fs::remove_dir_all(&path);
         }
     }

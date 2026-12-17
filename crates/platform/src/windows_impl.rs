@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::mem::size_of;
 
+use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -9,7 +10,9 @@ use windows::Win32::System::ProcessStatus::{
     GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
     PROCESS_MEMORY_COUNTERS_EX,
 };
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 use crate::{MemorySnapshot, ProcessMemory};
 
@@ -62,7 +65,8 @@ fn list_processes() -> Result<HashMap<u32, Entry>, String> {
     Ok(processes)
 }
 
-fn process_memory(pid: u32) -> Option<(u64, u64)> {
+/// Private bytes, working set and processor time (ms) of one process.
+fn process_memory(pid: u32) -> Option<(u64, u64, u64)> {
     // SAFETY: plain Win32 call; the handle is closed by `OwnedHandle`.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let handle = OwnedHandle(handle);
@@ -77,7 +81,26 @@ fn process_memory(pid: u32) -> Option<(u64, u64)> {
         )
     }
     .ok()?;
-    Some((counters.PrivateUsage as u64, counters.WorkingSetSize as u64))
+    let (mut created, mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: four valid FILETIME out-parameters and a live process handle.
+    let cpu_ms =
+        unsafe { GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) }
+            .map(|()| {
+                let ticks =
+                    |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+                (ticks(kernel) + ticks(user)) / 10_000
+            })
+            .unwrap_or(0);
+    Some((
+        counters.PrivateUsage as u64,
+        counters.WorkingSetSize as u64,
+        cpu_ms,
+    ))
 }
 
 fn system_commit_bytes() -> Result<u64, String> {
@@ -107,13 +130,14 @@ pub(crate) fn snapshot_process_tree() -> Result<MemorySnapshot, String> {
     let mut queue = VecDeque::from([root]);
     while let Some(pid) = queue.pop_front() {
         let Some(entry) = all.get(&pid) else { continue };
-        if let Some((private_bytes, working_set_bytes)) = process_memory(pid) {
+        if let Some((private_bytes, working_set_bytes, cpu_ms)) = process_memory(pid) {
             processes.push(ProcessMemory {
                 pid,
                 parent_pid: entry.parent,
                 name: entry.name.clone(),
                 private_bytes,
                 working_set_bytes,
+                cpu_ms,
             });
         }
         if let Some(kids) = children.get(&pid) {
@@ -124,6 +148,7 @@ pub(crate) fn snapshot_process_tree() -> Result<MemorySnapshot, String> {
     Ok(MemorySnapshot {
         total_private_bytes: processes.iter().map(|p| p.private_bytes).sum(),
         total_working_set_bytes: processes.iter().map(|p| p.working_set_bytes).sum(),
+        total_cpu_ms: processes.iter().map(|p| p.cpu_ms).sum(),
         processes,
         system_commit_bytes: system_commit_bytes()?,
     })
@@ -291,5 +316,29 @@ pub(crate) fn dpapi(data: &[u8], seal: bool) -> Option<Vec<u8>> {
         let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
         LocalFree(Some(HLOCAL(output.pbData.cast())));
         Some(bytes)
+    }
+}
+
+pub(crate) fn capture_hidden(window: isize) -> Option<bool> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+    let mut affinity = 0u32;
+    // SAFETY: `window` is a live window of this process; `affinity` is a valid out-pointer.
+    unsafe { GetWindowDisplayAffinity(HWND(window as *mut core::ffi::c_void), &mut affinity) }
+        .ok()?;
+    Some(affinity != 0)
+}
+
+pub(crate) fn process_alive(pid: u32) -> bool {
+    use windows::Win32::System::Threading::GetExitCodeProcess;
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: plain Win32 calls; the handle is closed by `OwnedHandle`.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let handle = OwnedHandle(handle);
+        let mut code = 0u32;
+        GetExitCodeProcess(handle.0, &mut code).is_ok() && code == STILL_ACTIVE
     }
 }

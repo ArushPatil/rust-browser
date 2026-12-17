@@ -176,7 +176,7 @@ they are in git history (commit 71aedab and earlier) if ever needed.
 - The filter lists download through the system TLS stack (SChannel on Windows,
   Security.framework on macOS), so a company's own certificates are trusted. This also
   removes aws-lc and the NASM/clang build needs; the browser builds with plain MSVC.
-- Searches use DuckDuckGo's normal site (the HTML-only one was for Servo).
+- Searches use Google.
 - Removed: the engine button, engine dots, `sites/webview2-sites.txt`, the LLVM step and
   the 15 to 40 minute Servo build. A clean build now takes a few minutes.
 

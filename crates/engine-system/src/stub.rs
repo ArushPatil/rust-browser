@@ -40,6 +40,11 @@ impl SystemEngine {
     /// Does nothing on this platform.
     pub fn set_filter_hooks(&mut self, _hooks: engine_api::FilterHooks) {}
 
+    /// How many tabs are suspended now.
+    pub fn suspended_count(&self) -> usize {
+        0
+    }
+
     /// Never runs on this platform.
     pub fn tidy(&mut self) -> usize {
         match self.never {}

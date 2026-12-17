@@ -1,0 +1,986 @@
+//! `browser --self-test [report.json]`: drives the real browser through the things that
+//! can go wrong and writes what it found to a report (by default `selftest-report.json`
+//! in the current folder). The exit code is 0 when every check passes.
+//!
+//! It runs in a fresh, throwaway data folder (the real profile is never touched), with
+//! short timers so tab suspend and tab sleep happen within seconds, and serves its own
+//! test pages from a small web server on 127.0.0.1. A few checks need the internet
+//! (https upgrades, a bank site in Bank mode); without it they are reported as skipped.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use engine_api::{Engine, LoadState, Url};
+use serde::Serialize;
+
+use super::Running;
+use crate::modes::Mode;
+use crate::ui;
+
+/// Set when every check passed, for the exit code.
+pub static PASSED: AtomicBool = AtomicBool::new(false);
+
+/// How many busy tabs the memory checks open.
+const BUSY_TABS: usize = 20;
+/// How long one check may take before it fails.
+const STEP_LIMIT: Duration = Duration::from_secs(150);
+
+/// Sets up the throwaway profile and short timers. Call before anything reads them.
+pub fn prepare() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rust-browser-selftest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    // SAFETY: called first thing in `main`, before any other thread exists.
+    unsafe {
+        std::env::set_var("LOCALAPPDATA", &dir);
+        std::env::set_var("XDG_DATA_HOME", &dir);
+        std::env::set_var("RUST_BROWSER_SUSPEND_SECONDS", "3");
+        std::env::set_var("RUST_BROWSER_SLEEP_MINUTES", "1");
+        std::env::set_var("RUST_BROWSER_BANK_HELLO", "off");
+        std::env::set_var("RUST_BROWSER_POLICY", dir.join("no-policy.json"));
+    }
+    dir
+}
+
+#[derive(Debug, Serialize)]
+struct Check {
+    name: &'static str,
+    ok: Option<bool>,
+    detail: String,
+    seconds: f64,
+}
+
+#[derive(Debug, Default, Serialize)]
+struct Numbers {
+    startup_ms: u128,
+    first_page_ms: u128,
+    busy_tabs_load_ms: u128,
+    memory_baseline_mib: u64,
+    memory_peak_mib: u64,
+    memory_after_suspend_mib: u64,
+    memory_after_sleep_mib: u64,
+    memory_after_close_mib: u64,
+    memory_after_churn_mib: u64,
+    memory_final_mib: u64,
+    cpu_idle_percent_of_one_core: f64,
+    processes_peak: usize,
+    processes_final: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct Report {
+    passed: bool,
+    version: &'static str,
+    os: &'static str,
+    total_seconds: f64,
+    numbers: Numbers,
+    checks: Vec<Check>,
+}
+
+type Step = fn(&mut SelfTest, &mut Running) -> Progress;
+
+enum Progress {
+    Wait,
+    Pass(String),
+    Fail(String),
+    Skip(String),
+}
+
+pub struct SelfTest {
+    report_path: PathBuf,
+    data_dir: PathBuf,
+    base: String,
+    began: Instant,
+    step: usize,
+    step_began: Instant,
+    /// Per-step scratch: a counter and a remembered time or number.
+    stage: u32,
+    mark: Instant,
+    cpu_mark: u64,
+    churn_left: u32,
+    checks: Vec<Check>,
+    numbers: Numbers,
+    peak: u64,
+    baseline: u64,
+    online: bool,
+    sealed_folder: Option<PathBuf>,
+}
+
+impl SelfTest {
+    pub fn new(report_path: PathBuf, data_dir: PathBuf, began: Instant) -> std::io::Result<Self> {
+        let port = serve()?;
+        Ok(SelfTest {
+            report_path,
+            data_dir,
+            base: format!("http://127.0.0.1:{port}"),
+            began,
+            step: 0,
+            step_began: Instant::now(),
+            stage: 0,
+            mark: Instant::now(),
+            cpu_mark: 0,
+            churn_left: 30,
+            checks: Vec::new(),
+            numbers: Numbers::default(),
+            peak: 0,
+            baseline: 0,
+            online: true,
+            sealed_folder: None,
+        })
+    }
+
+    /// Moves the test on. Returns true when it has finished and the browser should quit.
+    pub(super) fn drive(&mut self, r: &mut Running) -> bool {
+        let steps: &[(&'static str, Step)] = &[
+            ("browser starts and shows a tab", Self::start),
+            ("a page loads", Self::first_page),
+            ("20 busy tabs open and load", Self::busy_tabs),
+            (
+                "hidden tabs are suspended and idle CPU is low",
+                Self::suspend,
+            ),
+            ("unused tabs go to sleep and give memory back", Self::sleep),
+            ("a sleeping tab wakes at its page", Self::wake),
+            ("closing tabs gives memory back", Self::close_all),
+            (
+                "opening and closing 30 tabs quickly leaks nothing",
+                Self::churn,
+            ),
+            (
+                "a page's pop-up opens as a tab and closes itself",
+                Self::popup,
+            ),
+            ("a lookalike bank site is stopped", Self::lookalike),
+            (
+                "a bank site asked for over http loads over https",
+                Self::upgrade,
+            ),
+            ("Focus blocks distracting sites", Self::focus),
+            ("Bank opens sealed and refuses other sites", Self::bank),
+            ("Bank is hidden from screen capture", Self::capture),
+            ("closing Bank deletes its storage", Self::bank_closed),
+            ("Private keeps nothing between sessions", Self::private),
+            ("switching modes quickly breaks nothing", Self::switch_storm),
+            (
+                "Bank's activity log is signed and in order",
+                Self::activity_log,
+            ),
+            ("the browser is still healthy at the end", Self::finish),
+        ];
+        let Some((name, run)) = steps.get(self.step) else {
+            self.write_report();
+            return true;
+        };
+        let progress = run(self, r);
+        let progress = match progress {
+            Progress::Wait if self.step_began.elapsed() > STEP_LIMIT => {
+                Progress::Fail(format!("timed out after {} s", STEP_LIMIT.as_secs()))
+            }
+            other => other,
+        };
+        let (ok, detail) = match progress {
+            Progress::Wait => return false,
+            Progress::Pass(detail) => (Some(true), detail),
+            Progress::Fail(detail) => (Some(false), detail),
+            Progress::Skip(detail) => (None, detail),
+        };
+        let verdict = match ok {
+            Some(true) => "PASS",
+            Some(false) => "FAIL",
+            None => "SKIP",
+        };
+        log::info!("self-test {verdict}: {name}: {detail}");
+        self.checks.push(Check {
+            name,
+            ok,
+            detail,
+            seconds: self.step_began.elapsed().as_secs_f64(),
+        });
+        self.step += 1;
+        self.step_began = Instant::now();
+        self.stage = 0;
+        self.mark = Instant::now();
+        false
+    }
+
+    fn url(&self, path: &str) -> Url {
+        Url::parse(&format!("{}{path}", self.base)).expect("test address")
+    }
+
+    fn write_report(&mut self) {
+        let passed = self.checks.iter().all(|check| check.ok != Some(false));
+        PASSED.store(passed, Ordering::SeqCst);
+        let report = Report {
+            passed,
+            version: env!("CARGO_PKG_VERSION"),
+            os: std::env::consts::OS,
+            total_seconds: self.began.elapsed().as_secs_f64(),
+            numbers: std::mem::take(&mut self.numbers),
+            checks: std::mem::take(&mut self.checks),
+        };
+        let text = serde_json::to_string_pretty(&report).unwrap_or_default();
+        if let Err(error) = std::fs::write(&self.report_path, &text) {
+            log::error!("writing {}: {error}", self.report_path.display());
+        }
+        let failed = report.checks.iter().filter(|c| c.ok == Some(false)).count();
+        log::info!(
+            "self-test finished: {} checks, {failed} failed; report in {}",
+            report.checks.len(),
+            self.report_path.display()
+        );
+    }
+
+    // ---- helpers ----
+
+    fn memory(&mut self) -> (u64, usize, u64) {
+        match platform::snapshot_process_tree() {
+            Ok(snapshot) => {
+                self.peak = self.peak.max(snapshot.total_private_bytes);
+                self.numbers.processes_peak =
+                    self.numbers.processes_peak.max(snapshot.processes.len());
+                (
+                    snapshot.total_private_bytes,
+                    snapshot.processes.len(),
+                    snapshot.total_cpu_ms,
+                )
+            }
+            Err(_) => (0, 0, 0),
+        }
+    }
+
+    fn tab_titles(r: &Running) -> Vec<(u64, Option<String>, Option<LoadState>, bool)> {
+        r.space
+            .tabs
+            .iter()
+            .map(|tab| {
+                let info = (!tab.asleep)
+                    .then(|| r.space.system.tab_info(tab.engine_tab))
+                    .flatten();
+                (
+                    tab.id,
+                    info.as_ref().and_then(|i| i.title.clone()),
+                    info.as_ref().and_then(|i| i.load),
+                    tab.asleep,
+                )
+            })
+            .collect()
+    }
+
+    fn active_info(r: &Running) -> Option<engine_api::TabInfo> {
+        let tab = r.space.tabs.active()?;
+        r.space.system.tab_info(tab.engine_tab)
+    }
+
+    fn active_title(r: &Running) -> String {
+        Self::active_info(r)
+            .and_then(|info| info.title)
+            .unwrap_or_default()
+    }
+
+    fn active_url(r: &Running) -> String {
+        Self::active_info(r)
+            .and_then(|info| info.url)
+            .unwrap_or_default()
+    }
+
+    fn navigate(r: &mut Running, url: &str) {
+        r.notice = None;
+        r.navigate(url);
+    }
+
+    /// Closes every tab of the mode showing but `keep`.
+    fn close_others(r: &mut Running, keep: Option<u64>) {
+        let ids: Vec<u64> = r
+            .space
+            .tabs
+            .iter()
+            .map(|tab| tab.id)
+            .filter(|id| Some(*id) != keep)
+            .collect();
+        for id in ids {
+            r.close_tab(id);
+        }
+    }
+
+    fn mib(bytes: u64) -> u64 {
+        bytes / (1024 * 1024)
+    }
+
+    fn after(&self, secs: u64) -> bool {
+        self.mark.elapsed() >= Duration::from_secs(secs)
+    }
+
+    // ---- steps ----
+
+    fn start(&mut self, r: &mut Running) -> Progress {
+        let loaded = Self::active_info(r).is_some_and(|i| i.load == Some(LoadState::Complete));
+        if !loaded || r.space.tabs.iter().count() != 1 {
+            return Progress::Wait;
+        }
+        if self.stage == 0 {
+            self.numbers.startup_ms = self.began.elapsed().as_millis();
+            self.stage = 1;
+            self.mark = Instant::now();
+        }
+        // Let the browser settle before the baseline.
+        if !self.after(3) {
+            return Progress::Wait;
+        }
+        let (memory, processes, _) = self.memory();
+        self.baseline = memory;
+        self.peak = memory;
+        self.numbers.memory_baseline_mib = Self::mib(memory);
+        Progress::Pass(format!(
+            "ready in {} ms; {} MiB across {processes} processes",
+            self.numbers.startup_ms,
+            Self::mib(memory)
+        ))
+    }
+
+    fn first_page(&mut self, r: &mut Running) -> Progress {
+        if self.stage == 0 {
+            let url = self.url("/page?n=0");
+            Self::navigate(r, url.as_str());
+            self.stage = 1;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        let info = Self::active_info(r).unwrap_or_default();
+        if info.title.as_deref() == Some("page 0") && info.load == Some(LoadState::Complete) {
+            self.numbers.first_page_ms = self.mark.elapsed().as_millis();
+            return Progress::Pass(format!("loaded in {} ms", self.numbers.first_page_ms));
+        }
+        Progress::Wait
+    }
+
+    fn busy_tabs(&mut self, r: &mut Running) -> Progress {
+        if self.stage == 0 {
+            for n in 1..=BUSY_TABS {
+                let url = self.url(&format!("/busy?n={n}"));
+                r.open_new_tab(Some(url));
+            }
+            self.stage = 1;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        self.memory();
+        let tabs = Self::tab_titles(r);
+        let busy_loaded = tabs
+            .iter()
+            .filter(|(_, title, load, _)| {
+                title.as_deref().is_some_and(|t| t.starts_with("busy "))
+                    && *load == Some(LoadState::Complete)
+            })
+            .count();
+        if self.stage == 1 {
+            if busy_loaded < BUSY_TABS {
+                return Progress::Wait;
+            }
+            self.numbers.busy_tabs_load_ms = self.mark.elapsed().as_millis();
+            self.stage = 2;
+            self.mark = Instant::now();
+        }
+        // Give the pages time to fill their memory.
+        if !self.after(4) {
+            return Progress::Wait;
+        }
+        let (memory, processes, _) = self.memory();
+        self.numbers.memory_peak_mib = Self::mib(self.peak);
+        if tabs.len() != BUSY_TABS + 1 {
+            return Progress::Fail(format!("{} tabs instead of {}", tabs.len(), BUSY_TABS + 1));
+        }
+        Progress::Pass(format!(
+            "all loaded in {} ms; {} MiB across {processes} processes",
+            self.numbers.busy_tabs_load_ms,
+            Self::mib(memory)
+        ))
+    }
+
+    fn suspend(&mut self, r: &mut Running) -> Progress {
+        if self.stage == 0 {
+            // Show the quiet page so every busy tab is hidden.
+            let first = r.space.tabs.iter().next().map(|tab| tab.id);
+            if let Some(first) = first {
+                r.activate(first);
+            }
+            self.stage = 1;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        if self.stage == 1 {
+            r.space.system.tidy();
+            let suspended = r.space.system.suspended_count();
+            if cfg!(windows) && suspended < BUSY_TABS {
+                return Progress::Wait;
+            }
+            let (_, _, cpu) = self.memory();
+            self.cpu_mark = cpu;
+            self.stage = 2;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        if !self.after(10) {
+            return Progress::Wait;
+        }
+        let (memory, _, cpu) = self.memory();
+        let seconds = self.mark.elapsed().as_secs_f64();
+        let percent = cpu.saturating_sub(self.cpu_mark) as f64 / (seconds * 10.0);
+        self.numbers.cpu_idle_percent_of_one_core = (percent * 10.0).round() / 10.0;
+        self.numbers.memory_after_suspend_mib = Self::mib(memory);
+        let detail = format!(
+            "{} tabs suspended; idle CPU {:.1}% of one core with {BUSY_TABS} busy pages hidden; {} MiB",
+            r.space.system.suspended_count(),
+            percent,
+            Self::mib(memory)
+        );
+        if !cfg!(windows) {
+            return Progress::Skip(format!("tab suspend is Windows only; {detail}"));
+        }
+        if percent > 25.0 {
+            return Progress::Fail(detail);
+        }
+        Progress::Pass(detail)
+    }
+
+    fn sleep(&mut self, r: &mut Running) -> Progress {
+        if self.stage == 0 {
+            if !self.after(1) {
+                return Progress::Wait;
+            }
+            self.mark = Instant::now();
+            r.space.tidy();
+            let asleep = r.space.asleep.len();
+            if asleep < BUSY_TABS {
+                return Progress::Wait;
+            }
+            self.stage = 1;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        // Give WebView2 time to end the closed pages' processes.
+        if !self.after(8) {
+            return Progress::Wait;
+        }
+        let (memory, processes, _) = self.memory();
+        self.numbers.memory_after_sleep_mib = Self::mib(memory);
+        let grown = self.peak.saturating_sub(self.baseline);
+        let kept = memory.saturating_sub(self.baseline);
+        let detail = format!(
+            "{} tabs asleep; {} MiB ({processes} processes), peak was {} MiB",
+            r.space.asleep.len(),
+            Self::mib(memory),
+            Self::mib(self.peak)
+        );
+        if kept * 100 > grown * 40 && kept > 150 * 1024 * 1024 {
+            return Progress::Fail(format!("too little memory came back: {detail}"));
+        }
+        Progress::Pass(detail)
+    }
+
+    fn wake(&mut self, r: &mut Running) -> Progress {
+        if self.stage == 0 {
+            let Some(id) = r.space.tabs.iter().find(|tab| tab.asleep).map(|tab| tab.id) else {
+                return Progress::Fail("no sleeping tab to wake".into());
+            };
+            r.activate(id);
+            self.stage = 1;
+            return Progress::Wait;
+        }
+        let info = Self::active_info(r).unwrap_or_default();
+        let woke = r.space.tabs.active().is_some_and(|tab| !tab.asleep);
+        if woke
+            && info.load == Some(LoadState::Complete)
+            && info
+                .title
+                .as_deref()
+                .is_some_and(|t| t.starts_with("busy "))
+        {
+            return Progress::Pass(format!(
+                "woke at {}",
+                info.url.unwrap_or_default().replace(&self.base, "")
+            ));
+        }
+        Progress::Wait
+    }
+
+    fn close_all(&mut self, r: &mut Running) -> Progress {
+        if self.stage == 0 {
+            let first = r.space.tabs.iter().next().map(|tab| tab.id);
+            Self::close_others(r, first);
+            self.stage = 1;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        if !self.after(8) {
+            return Progress::Wait;
+        }
+        let (memory, processes, _) = self.memory();
+        self.numbers.memory_after_close_mib = Self::mib(memory);
+        let tabs = r.space.tabs.iter().count();
+        let engine_tabs = r.space.system.tabs().len();
+        let kept = memory.saturating_sub(self.baseline);
+        let detail = format!(
+            "{tabs} tab left ({engine_tabs} in the engine); {} MiB across {processes} processes, started at {} MiB",
+            Self::mib(memory),
+            Self::mib(self.baseline)
+        );
+        if tabs != 1 || engine_tabs != 1 || !r.space.asleep.is_empty() {
+            return Progress::Fail(format!("tabs left behind: {detail}"));
+        }
+        if kept > 200 * 1024 * 1024 {
+            return Progress::Fail(format!("memory didn't come back: {detail}"));
+        }
+        Progress::Pass(detail)
+    }
+
+    fn churn(&mut self, r: &mut Running) -> Progress {
+        if self.churn_left > 0 {
+            let url = self.url(&format!("/page?n=c{}", self.churn_left));
+            r.open_new_tab(Some(url));
+            if let Some(id) = r.space.tabs.active().map(|tab| tab.id)
+                && !self.churn_left.is_multiple_of(3)
+            {
+                // Close most at once, some after they've had a moment to load.
+                r.close_tab(id);
+            }
+            self.churn_left -= 1;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        if self.stage == 0 {
+            let first = r.space.tabs.iter().next().map(|tab| tab.id);
+            Self::close_others(r, first);
+            self.stage = 1;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        if !self.after(6) {
+            return Progress::Wait;
+        }
+        let (memory, processes, _) = self.memory();
+        self.numbers.memory_after_churn_mib = Self::mib(memory);
+        let tabs = r.space.tabs.iter().count();
+        let engine_tabs = r.space.system.tabs().len();
+        let detail = format!(
+            "{tabs} tab left ({engine_tabs} in the engine); {} MiB across {processes} processes",
+            Self::mib(memory)
+        );
+        if tabs != 1 || engine_tabs != 1 {
+            return Progress::Fail(format!("tabs left behind: {detail}"));
+        }
+        if memory.saturating_sub(self.baseline) > 250 * 1024 * 1024 {
+            return Progress::Fail(format!("memory grew: {detail}"));
+        }
+        Progress::Pass(detail)
+    }
+
+    fn popup(&mut self, r: &mut Running) -> Progress {
+        let tabs = r.space.tabs.iter().count();
+        match self.stage {
+            0 => {
+                let url = self.url("/popup");
+                Self::navigate(r, url.as_str());
+                self.stage = 1;
+                Progress::Wait
+            }
+            1 if tabs == 2 => {
+                self.stage = 2;
+                Progress::Wait
+            }
+            2 if tabs == 1 && r.space.system.tabs().len() == 1 => {
+                Progress::Pass("the pop-up opened as a tab, then closed itself".into())
+            }
+            _ => Progress::Wait,
+        }
+    }
+
+    fn lookalike(&mut self, r: &mut Running) -> Progress {
+        if self.stage == 0 {
+            Self::navigate(r, "http://hdfcbnak.com/");
+            self.stage = 1;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        let stopped = r
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.action == Some(ui::NoticeAction::OpenAnyway));
+        if stopped && self.after(1) {
+            let url = Self::active_url(r);
+            if url.contains("hdfcbnak") {
+                return Progress::Fail(format!("the page loaded anyway: {url}"));
+            }
+            let text = r
+                .notice
+                .as_ref()
+                .map(|n| n.text.clone())
+                .unwrap_or_default();
+            return Progress::Pass(format!("stopped: {text}"));
+        }
+        if self.after(10) {
+            return Progress::Fail(format!(
+                "not stopped; the tab shows {}",
+                Self::active_url(r)
+            ));
+        }
+        Progress::Wait
+    }
+
+    fn upgrade(&mut self, r: &mut Running) -> Progress {
+        if self.stage == 0 {
+            Self::navigate(r, "http://www.kotak.com/");
+            self.stage = 1;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        let url = Self::active_url(r);
+        if url.starts_with("https://") && url.contains("kotak") {
+            return Progress::Pass(format!("loaded {url}"));
+        }
+        if url.starts_with("http://") && url.contains("kotak") {
+            return Progress::Fail(format!("loaded over plain http: {url}"));
+        }
+        if self.after(30) {
+            self.online = false;
+            return Progress::Skip(format!(
+                "no answer from kotak.com (offline?); the tab shows {url}"
+            ));
+        }
+        Progress::Wait
+    }
+
+    fn focus(&mut self, r: &mut Running) -> Progress {
+        match self.stage {
+            0 => {
+                r.switch_mode(Mode::Focus);
+                self.stage = 1;
+                Progress::Wait
+            }
+            1 => {
+                if r.space.mode != Mode::Focus {
+                    return Progress::Fail("Focus didn't open".into());
+                }
+                Self::navigate(r, "https://www.youtube.com/");
+                self.stage = 2;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            _ => {
+                let stopped = r
+                    .notice
+                    .as_ref()
+                    .is_some_and(|n| n.action == Some(ui::NoticeAction::OpenInEveryday));
+                if stopped {
+                    r.rules.end_focus();
+                    let text = r
+                        .notice
+                        .as_ref()
+                        .map(|n| n.text.clone())
+                        .unwrap_or_default();
+                    return Progress::Pass(format!("stopped: {text}"));
+                }
+                if Self::active_url(r).contains("youtube") {
+                    return Progress::Fail("youtube.com loaded during a Focus session".into());
+                }
+                if self.after(10) {
+                    return Progress::Fail("youtube.com wasn't stopped".into());
+                }
+                Progress::Wait
+            }
+        }
+    }
+
+    fn bank(&mut self, r: &mut Running) -> Progress {
+        match self.stage {
+            0 => {
+                r.switch_mode(Mode::Bank);
+                self.stage = 1;
+                Progress::Wait
+            }
+            1 => {
+                if r.space.mode != Mode::Bank {
+                    return Progress::Fail("Bank didn't open".into());
+                }
+                let Some(folder) = r.space.wipe.as_ref().map(|wipe| wipe.path().to_path_buf())
+                else {
+                    return Progress::Fail("Bank has no sealed folder".into());
+                };
+                if !folder.exists() {
+                    return Progress::Fail(format!("no sealed folder at {}", folder.display()));
+                }
+                self.sealed_folder = Some(folder);
+                let url = self.url("/page?n=bank");
+                Self::navigate(r, url.as_str());
+                self.stage = 2;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            2 => {
+                let stopped = r.notice.is_some();
+                if Self::active_title(r) == "page bank" {
+                    return Progress::Fail("Bank opened a site not on its list".into());
+                }
+                if !stopped {
+                    return if self.after(10) {
+                        Progress::Fail("a site not on Bank's list wasn't stopped".into())
+                    } else {
+                        Progress::Wait
+                    };
+                }
+                if !self.online {
+                    return Progress::Pass("sealed, and stopped a site not on its list".into());
+                }
+                Self::navigate(r, "https://www.hdfcbank.com/");
+                self.stage = 3;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            _ => {
+                let url = Self::active_url(r);
+                if url.contains("hdfcbank") {
+                    return Progress::Pass(format!(
+                        "sealed, stopped a site not on its list, and opened {url}"
+                    ));
+                }
+                if self.after(30) {
+                    return Progress::Skip(format!(
+                        "sealed and stopped a site not on its list, but the bank site didn't answer; the tab shows {url}"
+                    ));
+                }
+                Progress::Wait
+            }
+        }
+    }
+
+    fn capture(&mut self, r: &mut Running) -> Progress {
+        let hwnd = super::native_handle(&r.main);
+        match platform::capture_hidden(hwnd) {
+            Some(true) => Progress::Pass("the window is kept out of screenshots".into()),
+            Some(false) => Progress::Fail("the window can be captured while Bank shows".into()),
+            None => Progress::Skip("only Windows can hide a window from capture".into()),
+        }
+    }
+
+    fn bank_closed(&mut self, r: &mut Running) -> Progress {
+        if self.stage == 0 {
+            if r.space.mode != Mode::Bank {
+                return Progress::Fail("Bank isn't showing".into());
+            }
+            Self::close_others(r, None);
+            self.stage = 1;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        if r.space.mode != Mode::Everyday {
+            return Progress::Fail("closing Bank's last tab didn't go back to Everyday".into());
+        }
+        let hwnd = super::native_handle(&r.main);
+        if platform::capture_hidden(hwnd) == Some(true) {
+            return Progress::Fail("Everyday is still hidden from capture".into());
+        }
+        let gone = self.sealed_folder.as_ref().is_none_or(|f| !f.exists());
+        if gone {
+            return Progress::Pass(format!(
+                "back in Everyday; storage deleted in {:.1} s",
+                self.mark.elapsed().as_secs_f64()
+            ));
+        }
+        if self.after(40) {
+            return Progress::Fail("Bank's folder was still there after 40 s".into());
+        }
+        Progress::Wait
+    }
+
+    fn private(&mut self, r: &mut Running) -> Progress {
+        match self.stage {
+            0 => {
+                r.switch_mode(Mode::Private);
+                if r.space.mode != Mode::Private {
+                    return Progress::Fail("Private didn't open".into());
+                }
+                let url = self.url("/remember");
+                Self::navigate(r, url.as_str());
+                self.stage = 1;
+                Progress::Wait
+            }
+            1 => {
+                if Self::active_title(r) != "remembered" {
+                    return Progress::Wait;
+                }
+                Self::close_others(r, None);
+                self.stage = 2;
+                Progress::Wait
+            }
+            2 => {
+                if r.space.mode != Mode::Everyday {
+                    return Progress::Wait;
+                }
+                r.switch_mode(Mode::Private);
+                let url = self.url("/recall");
+                Self::navigate(r, url.as_str());
+                self.stage = 3;
+                Progress::Wait
+            }
+            _ => {
+                let title = Self::active_title(r);
+                if !title.starts_with("recall") {
+                    return Progress::Wait;
+                }
+                Self::close_others(r, None);
+                if title == "recall cookie= storage=none" {
+                    Progress::Pass("a new Private session had no cookies or storage".into())
+                } else {
+                    Progress::Fail(format!("the new session still had: {title}"))
+                }
+            }
+        }
+    }
+
+    fn switch_storm(&mut self, r: &mut Running) -> Progress {
+        if self.stage < 20 {
+            let mode = [Mode::Focus, Mode::Everyday, Mode::Private, Mode::Everyday]
+                [self.stage as usize % 4];
+            r.switch_mode(mode);
+            self.stage += 1;
+            return Progress::Wait;
+        }
+        if self.stage == 20 {
+            // Close Private and Focus, which the storm left open.
+            for mode in [Mode::Private, Mode::Focus] {
+                r.switch_mode(mode);
+                if r.space.mode == mode {
+                    Self::close_others(r, None);
+                }
+            }
+            self.stage = 21;
+            self.mark = Instant::now();
+            return Progress::Wait;
+        }
+        if !self.after(3) {
+            return Progress::Wait;
+        }
+        let open: Vec<&str> = std::iter::once(r.space.mode)
+            .chain(r.parked.iter().map(|space| space.mode))
+            .map(|mode| mode.label())
+            .collect();
+        if r.space.mode != Mode::Everyday || !r.parked.is_empty() {
+            return Progress::Fail(format!("modes left open: {}", open.join(", ")));
+        }
+        Progress::Pass("20 switches; back to Everyday alone".into())
+    }
+
+    fn activity_log(&mut self, _r: &mut Running) -> Progress {
+        let (log, key) = crate::activity::default_paths();
+        match crate::activity::verify(&log, &key) {
+            Ok(lines) if lines >= 5 => {
+                Progress::Pass(format!("{lines} signed lines, chain intact"))
+            }
+            Ok(lines) => Progress::Fail(format!("only {lines} lines")),
+            Err(error) => Progress::Fail(format!("{error:#}")),
+        }
+    }
+
+    fn finish(&mut self, r: &mut Running) -> Progress {
+        let (memory, processes, _) = self.memory();
+        self.numbers.memory_final_mib = Self::mib(memory);
+        self.numbers.processes_final = processes;
+        let tabs = r.space.tabs.iter().count();
+        if tabs != 1 || r.space.system.tabs().len() != 1 {
+            return Progress::Fail(format!("{tabs} tabs at the end"));
+        }
+        Progress::Pass(format!(
+            "{} MiB across {processes} processes; throwaway data in {}",
+            Self::mib(memory),
+            self.data_dir.display()
+        ))
+    }
+}
+
+/// Starts the test pages' web server on a free port.
+fn serve() -> std::io::Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    std::thread::Builder::new()
+        .name("self-test pages".into())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = std::thread::Builder::new().spawn(move || answer(stream));
+            }
+        })?;
+    Ok(port)
+}
+
+fn answer(mut stream: TcpStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut reader = BufReader::new(match stream.try_clone() {
+        Ok(stream) => stream,
+        Err(_) => return,
+    });
+    let mut request = String::new();
+    if reader.read_line(&mut request).is_err() {
+        return;
+    }
+    // Skip the headers.
+    let mut line = String::new();
+    while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+        line.clear();
+    }
+    let target = request.split_whitespace().nth(1).unwrap_or("/");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let n = query.strip_prefix("n=").unwrap_or("");
+    let body = page(path, n);
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+}
+
+fn page(path: &str, n: &str) -> String {
+    let n = html_escape(n);
+    match path {
+        "/page" => format!("<!doctype html><title>page {n}</title><h1>Test page {n}</h1>"),
+        // About 30 MB of filled memory and a timer doing a little work ten times a second.
+        "/busy" => format!(
+            "<!doctype html><title>busy {n}</title><h1>Busy page {n}</h1><script>
+window.junk = new Float64Array(4000000);
+for (let i = 0; i < junk.length; i += 512) junk[i] = i;
+let spin = 0;
+setInterval(() => {{ let s = 0; for (let i = 0; i < 200000; i++) s += i % 7; spin = s; }}, 100);
+</script>"
+        ),
+        "/popup" => "<!doctype html><title>popup opener</title><script>
+setTimeout(() => window.open('/child', '_blank'), 300);
+</script>"
+            .to_owned(),
+        "/child" => "<!doctype html><title>child</title><script>
+setTimeout(() => window.close(), 1500);
+</script>"
+            .to_owned(),
+        "/remember" => "<!doctype html><title>remembering</title><script>
+document.cookie = 'probe=1; max-age=86400; path=/';
+localStorage.setItem('probe', '1');
+document.title = 'remembered';
+</script>"
+            .to_owned(),
+        "/recall" => "<!doctype html><title>recalling</title><script>
+document.title = 'recall cookie=' + document.cookie + ' storage=' + (localStorage.getItem('probe') || 'none');
+</script>"
+            .to_owned(),
+        _ => "<!doctype html><title>not found</title>".to_owned(),
+    }
+}
+
+fn html_escape(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect()
+}
+
+/// The report's default place.
+pub fn default_report() -> PathBuf {
+    Path::new("selftest-report.json").to_path_buf()
+}

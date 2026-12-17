@@ -44,7 +44,58 @@ jobs:
       - name: Build the browser (release)
         run: cargo build -p browser --release --locked
 
+      - name: Check the exe needs only what Windows has
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $deps = & $dumpbin.FullName /dependents target\release\browser.exe | Out-String
+          Write-Output $deps
+          if ($deps -match '(?i)vcruntime|msvcp|webview2loader') {
+            Write-Error "browser.exe needs a DLL that isn't part of Windows"
+            exit 1
+          }
+
+      - name: Self-test on a real Windows desktop
+        if: matrix.name == 'windows'
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $p = Start-Process -FilePath target\release\browser.exe -ArgumentList '--self-test', "$PWD\selftest-report.json" -Wait -PassThru
+          if (Test-Path selftest-report.json) { Get-Content selftest-report.json }
+          if (Test-Path selftest-report.log) { Get-Content selftest-report.log -Tail 120 }
+          if ($p.ExitCode -ne 0) { Write-Error "self-test failed (exit code $($p.ExitCode))"; exit 1 }
+
+      - name: Upload the self-test report
+        if: always() && matrix.name == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-windows
+          path: |
+            selftest-report.json
+            selftest-report.log
+          if-no-files-found: warn
+
+      - name: Package the Windows build
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force RustBrowser | Out-Null
+          Copy-Item target\release\browser.exe RustBrowser\RustBrowser.exe
+          Copy-Item policy.example.json RustBrowser\
+          Copy-Item TESTING.md RustBrowser\
+
+      - name: Upload the Windows build
+        if: matrix.name == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: RustBrowser-windows
+          path: RustBrowser
+          if-no-files-found: error
+
       - name: Upload the browser
+        if: matrix.name != 'windows'
         uses: actions/upload-artifact@v4
         with:
           name: browser-${{ matrix.name }}

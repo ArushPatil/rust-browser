@@ -21,6 +21,8 @@ pub struct ProcessMemory {
     pub private_bytes: u64,
     /// Physical memory in use right now. Shown for context; Windows trims it freely.
     pub working_set_bytes: u64,
+    /// Processor time used since the process started, in milliseconds (user and kernel).
+    pub cpu_ms: u64,
 }
 
 /// Memory use of our process tree at one moment.
@@ -34,6 +36,8 @@ pub struct MemorySnapshot {
     pub total_working_set_bytes: u64,
     /// System-wide commit charge, in bytes.
     pub system_commit_bytes: u64,
+    /// Sum of `cpu_ms` over `processes`.
+    pub total_cpu_ms: u64,
 }
 
 /// Measures our process and every process descended from it.
@@ -72,13 +76,26 @@ fn linux_snapshot() -> Result<MemorySnapshot, String> {
         name: "self".to_owned(),
         private_bytes: kib("RssAnon:"),
         working_set_bytes: kib("VmRSS:"),
+        cpu_ms: linux_cpu_ms().unwrap_or(0),
     };
     Ok(MemorySnapshot {
         total_private_bytes: process.private_bytes,
         total_working_set_bytes: process.working_set_bytes,
+        total_cpu_ms: process.cpu_ms,
         processes: vec![process],
         system_commit_bytes: 0,
     })
+}
+
+/// Processor time this process has used, from `/proc/self/stat` (clock ticks of 10 ms).
+#[cfg(target_os = "linux")]
+fn linux_cpu_ms() -> Option<u64> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let after_name = stat.rsplit_once(')')?.1;
+    let fields: Vec<&str> = after_name.split_whitespace().collect();
+    let user: u64 = fields.get(11)?.parse().ok()?;
+    let system: u64 = fields.get(12)?.parse().ok()?;
+    Some((user + system) * 10)
 }
 
 /// How full the computer's physical memory is, in percent (0 to 100), or `None` where
@@ -165,6 +182,36 @@ pub fn hide_from_capture(window: isize, hide: bool) -> bool {
     {
         let _ = (window, hide);
         false
+    }
+}
+
+/// Whether a process is still running; `None` where this can't be told.
+pub fn process_alive(pid: u32) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        Some(windows_impl::process_alive(pid))
+    }
+    #[cfg(unix)]
+    {
+        cfg!(target_os = "linux").then(|| std::path::Path::new(&format!("/proc/{pid}")).exists())
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Whether a window is kept out of screen capture now; `None` where this can't be told.
+pub fn capture_hidden(window: isize) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        windows_impl::capture_hidden(window)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
     }
 }
 

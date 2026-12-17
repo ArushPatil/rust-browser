@@ -212,7 +212,7 @@ form{width:min(560px,86%)}
 input{width:100%;box-sizing:border-box;padding:14px 20px;font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:24px;outline:none}
 input:focus{border-color:var(--accent)}
 p{opacity:.6;font-size:13px;margin-top:14px}
-</style></head><body><main><h1>Rust Browser</h1><form action="https://duckduckgo.com/" method="get"><input name="q" placeholder="Search DuckDuckGo" autocomplete="off"></form></main></body></html>"#;
+</style></head><body><main><h1>Rust Browser</h1><form action="https://www.google.com/search" method="get"><input name="q" placeholder="Search Google" autocomplete="off"></form></main></body></html>"#;
 
 const BANK_TAB_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="rust-browser-new-tab"><title>Bank mode</title><style>
 :root{color-scheme:light dark;--bg:#f3f8f4;--fg:#1f2328;--box:#fff;--line:#cfe0d3;--accent:#1a7f37}

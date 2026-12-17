@@ -422,6 +422,11 @@ impl SystemEngine {
         }
     }
 
+    /// How many tabs are suspended now.
+    pub fn suspended_count(&self) -> usize {
+        self.suspended.len()
+    }
+
     /// Suspends tabs that have been hidden for a while and aren't playing sound. Call
     /// now and then (the browser does every 30 seconds). Returns how many were suspended.
     pub fn tidy(&mut self) -> usize {

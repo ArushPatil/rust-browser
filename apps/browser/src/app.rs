@@ -28,6 +28,9 @@ use crate::modes::{self, BankLock, Block, ClipboardGuard, Mode, Rules};
 use crate::tabs::{Tabs, zoom_step};
 use crate::{address, ui};
 
+#[path = "selftest.rs"]
+pub mod selftest;
+
 const APP_NAME: &str = "Rust Browser";
 
 #[derive(Debug, Clone, Copy)]
@@ -67,7 +70,7 @@ struct Space {
     // is deleted.
     system: SystemEngine,
     /// Held only to be dropped: deletes the mode's folder after the engine has gone.
-    _wipe: Option<modes::Wipe>,
+    wipe: Option<modes::Wipe>,
     tabs: Tabs,
     /// Tabs closed to save memory, by browser tab id.
     asleep: HashMap<u64, Asleep>,
@@ -94,7 +97,7 @@ fn new_space(
     Ok(Space {
         mode,
         system,
-        _wipe: setup.wipe,
+        wipe: setup.wipe,
         tabs: Tabs::default(),
         asleep: HashMap::new(),
         sleep_after: setup.sleep_after,
@@ -1032,6 +1035,7 @@ pub struct App {
     proxy: Arc<Mutex<EventLoopProxy<UserEvent>>>,
     running: Option<Running>,
     error: Option<anyhow::Error>,
+    selftest: Option<selftest::SelfTest>,
 }
 
 impl App {
@@ -1041,7 +1045,14 @@ impl App {
             proxy: Arc::new(Mutex::new(proxy)),
             running: None,
             error: None,
+            selftest: None,
         }
+    }
+
+    /// Runs the self-test once the window is up.
+    pub fn with_selftest(mut self, test: selftest::SelfTest) -> Self {
+        self.selftest = Some(test);
+        self
     }
 
     /// Called after the event loop ends. Closes every mode, waits a little for sealed
@@ -1192,6 +1203,17 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        let testing = if let Some(test) = self.selftest.as_mut() {
+            if test.drive(running) {
+                event_loop.exit();
+                return;
+            }
+            running.pump();
+            running.sync_interface();
+            true
+        } else {
+            false
+        };
         let now = Instant::now();
         if now >= running.next_tidy {
             running.next_tidy = now + TIDY_EVERY;
@@ -1222,7 +1244,8 @@ impl ApplicationHandler<UserEvent> for App {
             running.log_memory();
         }
         running.filter.borrow_mut().update();
-        let wake = [clipboard, focus]
+        let test = testing.then(|| now + Duration::from_millis(250));
+        let wake = [clipboard, focus, test]
             .into_iter()
             .flatten()
             .fold(running.next_tidy.min(running.next_memory_log), Instant::min);

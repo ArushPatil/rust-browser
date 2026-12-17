@@ -1,0 +1,8 @@
+# The Windows build links the C runtime into the exe, so it runs on any Windows 10 or 11
+# PC without the Visual C++ redistributable. (build.rs keeps the Universal CRT, which is
+# part of Windows itself, as a DLL: Microsoft's "hybrid" setup.)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

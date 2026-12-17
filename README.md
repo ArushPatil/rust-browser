@@ -30,7 +30,7 @@ cargo run -p browser --release -- github.com   # opens an address or a search
 | Ctrl+F, Ctrl+P | find in page, print (WebView2's own) |
 
 Middle-click a tab to close it; double-click the empty tab strip for a new tab. The
-right-click menu and downloads are WebView2's own. Searches go to DuckDuckGo.
+right-click menu and downloads are WebView2's own. Searches go to Google.
 
 ## Modes
 

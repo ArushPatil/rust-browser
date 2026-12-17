@@ -3,7 +3,7 @@
 use url::Url;
 
 /// The search used when the address bar text isn't an address.
-pub const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
+pub const SEARCH_URL: &str = "https://www.google.com/search?q=";
 
 /// The URL for `text`: an address if it looks like one, otherwise a search.
 pub fn parse(text: &str) -> Url {
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn everything_else_is_a_search() {
         let url = parse("rust borrow checker");
-        assert!(url.as_str().starts_with("https://duckduckgo.com/?q="));
+        assert!(url.as_str().starts_with("https://www.google.com/search?q="));
         assert_eq!(url.query_pairs().next().unwrap().1, "rust borrow checker");
         assert!(parse("rust").as_str().contains("q=rust"));
         assert!(parse("what is 1.5").as_str().contains("q="));
