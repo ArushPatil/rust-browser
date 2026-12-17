@@ -10,13 +10,16 @@ publish.workspace = true
 anyhow.workspace = true
 content-filter.workspace = true
 engine-api.workspace = true
+ed25519-dalek.workspace = true
 engine-system.workspace = true
 env_logger.workspace = true
+getrandom.workspace = true
 log.workspace = true
 platform.workspace = true
 site-guard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 url.workspace = true
 winit.workspace = true
 

@@ -24,7 +24,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
-use crate::modes::{self, BANK_UNLOCK_AWAY, BankLock, Block, ClipboardGuard, Mode, Rules};
+use crate::modes::{self, BankLock, Block, ClipboardGuard, Mode, Rules};
 use crate::tabs::{Tabs, zoom_step};
 use crate::{address, ui};
 
@@ -258,9 +258,9 @@ struct BankGate {
 }
 
 impl BankGate {
-    fn new() -> BankGate {
+    fn new(lock: BankLock) -> BankGate {
         BankGate {
-            lock: BankLock::from_env(),
+            lock,
             answer: Arc::default(),
             asking: false,
             left_at: None,
@@ -392,7 +392,9 @@ impl Running {
                             self.space.upgrade(tab, &url);
                             continue;
                         }
-                        Some(Block::Risky) if self.space.mode != Mode::Bank => {
+                        Some(Block::Risky)
+                            if self.space.mode != Mode::Bank && self.rules.open_anyway =>
+                        {
                             Some(ui::NoticeAction::OpenAnyway)
                         }
                         Some(Block::NotHere) if self.space.mode != Mode::Everyday => {
@@ -519,9 +521,17 @@ impl Running {
         self.set_fullscreen(false);
         self.space.system.set_visible(false);
         if self.space.mode == Mode::Bank {
+            let cleared = self.clipboard.cleared;
             self.clipboard.clear_now();
+            if self.clipboard.cleared != cleared {
+                self.rules
+                    .bank_event("clipboard_cleared", &[("when", "Bank mode left")]);
+            }
+            self.rules.bank_event("bank_left", &[]);
             self.bank_gate.left_at = Some(Instant::now());
-            platform::hide_from_capture(native_handle(&self.main), false);
+            if self.rules.hide_from_capture {
+                platform::hide_from_capture(native_handle(&self.main), false);
+            }
         }
         self.notice = None;
     }
@@ -535,9 +545,14 @@ impl Running {
             Mode::Bank => {
                 self.clipboard.watch();
                 self.bank_gate.left_at = None;
-                if !platform::hide_from_capture(native_handle(&self.main), true) && cfg!(windows) {
+                let hidden = self.rules.hide_from_capture
+                    && platform::hide_from_capture(native_handle(&self.main), true);
+                if self.rules.hide_from_capture && !hidden && cfg!(windows) {
                     log::warn!("couldn't hide Bank mode from screen capture");
                 }
+                let capture = if hidden { "blocked" } else { "allowed" };
+                self.rules
+                    .bank_event("bank_shown", &[("screen_capture", capture)]);
             }
             Mode::Focus => self.rules.start_focus(),
             _ => {}
@@ -556,9 +571,25 @@ impl Running {
         if mode == self.space.mode {
             return;
         }
-        if mode == Mode::Bank && self.bank_needs_unlock() {
-            self.ask_windows_hello();
+        if !self.rules.enabled(mode) {
+            self.notice = Some(ui::Notice {
+                text: format!("{} mode is turned off by this PC's policy.", mode.label()),
+                url: None,
+                action: None,
+            });
             return;
+        }
+        if mode == Mode::Bank {
+            if self.bank_needs_unlock() {
+                self.ask_windows_hello();
+                return;
+            }
+            let by = if self.bank_gate.lock == BankLock::Off {
+                "nothing: Windows Hello is off"
+            } else {
+                "still unlocked"
+            };
+            self.rules.bank_event("unlocked", &[("by", by)]);
         }
         self.open_mode(mode);
     }
@@ -571,7 +602,7 @@ impl Running {
         let recent = self
             .bank_gate
             .left_at
-            .is_some_and(|left| left.elapsed() < BANK_UNLOCK_AWAY);
+            .is_some_and(|left| left.elapsed() < self.rules.unlock_away);
         !(open && recent)
     }
 
@@ -611,6 +642,13 @@ impl Running {
         self.bank_gate.asking = false;
         self.notice = None;
         use platform::Verification as V;
+        let (event, by) = match (answer, self.bank_gate.lock) {
+            (V::Verified, _) => ("unlocked", "Windows Hello"),
+            (V::NotSetUp, BankLock::Require) => ("unlock_refused", "Windows Hello isn't set up"),
+            (V::NotSetUp, _) => ("unlocked", "nothing: Windows Hello isn't set up"),
+            (V::NotConfirmed, _) => ("unlock_refused", "Windows Hello didn't confirm"),
+        };
+        self.rules.bank_event(event, &[("by", by)]);
         match (answer, self.bank_gate.lock) {
             (V::Verified, _) => self.open_mode(Mode::Bank),
             (V::NotSetUp, BankLock::Require) => {
@@ -659,7 +697,12 @@ impl Running {
                 &self.chrome,
                 &self.filter,
             ) {
-                Ok(space) => space,
+                Ok(space) => {
+                    if mode == Mode::Bank {
+                        self.rules.bank_event("bank_opened", &[]);
+                    }
+                    space
+                }
                 Err(error) => {
                     log::error!("{error:#}");
                     self.notice = Some(ui::Notice {
@@ -694,6 +737,10 @@ impl Running {
         let everyday = self.parked.remove(index);
         let closed = std::mem::replace(&mut self.space, everyday);
         log::info!("{} mode closed", closed.mode.label());
+        if closed.mode == Mode::Bank {
+            self.rules
+                .bank_event("bank_closed", &[("storage", "wiped")]);
+        }
         // The engine closes, then its folder (if any) is deleted.
         drop(closed);
         platform::release_free_memory();
@@ -787,6 +834,7 @@ impl Running {
                     .filter(|url| matches!(url.scheme(), "http" | "https"));
                 if let Some(url) = url
                     && self.space.mode != Mode::Bank
+                    && self.rules.open_anyway
                 {
                     self.rules.allow(url.as_str());
                     self.notice = None;
@@ -1074,11 +1122,16 @@ impl App {
         )?;
 
         let now = Instant::now();
+        let notice = rules.policy_error.clone().map(|text| ui::Notice {
+            text,
+            url: None,
+            action: None,
+        });
         let mut running = Running {
             filter,
+            clipboard: ClipboardGuard::new(rules.clipboard_lifetime),
+            bank_gate: BankGate::new(rules.bank_lock),
             rules,
-            clipboard: ClipboardGuard::default(),
-            bank_gate: BankGate::new(),
             space: everyday,
             parked: Vec::new(),
             chrome,
@@ -1088,7 +1141,7 @@ impl App {
             shown: None,
             shown_title: String::new(),
             modifiers: ModifiersState::empty(),
-            notice: None,
+            notice,
             next_tidy: now + TIDY_EVERY,
             next_memory_log: now + Duration::from_secs(30),
             occluded: false,
@@ -1149,7 +1202,13 @@ impl ApplicationHandler<UserEvent> for App {
             running.sync_interface();
         }
         let bank = running.space.mode == Mode::Bank;
+        let cleared = running.clipboard.cleared;
         let clipboard = running.clipboard.check(bank);
+        if running.clipboard.cleared != cleared {
+            running
+                .rules
+                .bank_event("clipboard_cleared", &[("when", "after the time allowed")]);
+        }
         // The toolbar shows Focus minutes left; refresh it as each minute passes.
         let focus = (running.space.mode == Mode::Focus)
             .then(|| running.rules.focus_left())

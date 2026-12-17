@@ -1,0 +1,26 @@
+{
+  "everyday": {
+    "sleep_minutes": 30
+  },
+  "focus": {
+    "enabled": true,
+    "block_sites": ["netflix.com", "primevideo.com"],
+    "minutes": 50
+  },
+  "bank": {
+    "enabled": true,
+    "windows_hello": "require",
+    "unlock_minutes": 5,
+    "sites": ["kotak.com", "kotak.bank.in", "razorpay.com"],
+    "only_these_sites": true,
+    "hide_from_screen_capture": true,
+    "clipboard_seconds": 30,
+    "activity_log": true
+  },
+  "private": {
+    "enabled": false
+  },
+  "warnings": {
+    "allow_open_anyway": false
+  }
+}

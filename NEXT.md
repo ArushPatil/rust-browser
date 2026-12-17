@@ -94,6 +94,32 @@ before WebView2 loads it; the rules live in `crates/site-guard` (pure Rust, test
   shut until Hello is set up), `off`. Stage 4's policy file will carry this setting.
 - macOS has neither: Bank mode opens without asking and can be captured.
 
+## Stage 4: signed Bank activity log and one policy file
+
+- **Activity log** (apps/browser/src/activity.rs): Bank mode writes
+  `%LOCALAPPDATA%\RustBrowser\Logs\bank-activity.log`, one line per event: log opened
+  (with the policy file and its SHA-256), unlocked or refused (and how), Bank opened,
+  shown (screen capture blocked or not), left, closed and wiped, each page opened or
+  stopped (host only, never the full address), clipboard cleared. Each line is
+  `<Ed25519 signature> <json>`; the JSON holds the previous line's signature and a running
+  number, so an edited, removed or reordered line is caught. The key is made on first use
+  and sealed with DPAPI (`bank-log.key`, only this Windows user can unseal it); the public
+  key is `bank-log.pub`. If the key can't be unsealed (copied to another PC), a new key
+  starts a new log and the old one is kept as `bank-activity.<time>.log`.
+  Check it with `browser.exe --verify-log` (or `--verify-log <file>`). On macOS the key
+  is a plain file for now (Keychain later).
+- **Policy file** (apps/browser/src/policy.rs, example in `policy.example.json`): the
+  first found of `RUST_BROWSER_POLICY`, `%ProgramData%\RustBrowser\policy.json` (whole
+  PC, admin only), `%LOCALAPPDATA%\RustBrowser\policy.json`. It sets: Everyday's tab
+  sleep; Focus on or off, extra blocked sites, minutes; Bank on or off, Windows Hello
+  (`ask`/`require`/`off`), unlock minutes, extra sites or `only_these_sites` (a bank can
+  limit Bank mode to its own sites), screen-capture hiding, clipboard seconds, the
+  activity log; Private on or off; whether warnings offer "Open anyway". Unknown or
+  misspelt settings make the file invalid: it is ignored with a notice and the usual
+  rules apply. What the file leaves out falls back to the `RUST_BROWSER_*` settings.
+  Not in the policy yet: extensions on or off, the lookalike check's protected list.
+  The admin server will hand out this file and collect the logs; not started.
+
 ### Edge diagnostic data
 
 Every mode starts WebView2 with `--disable-domain-reliability --no-pings`; Bank and Private
@@ -161,8 +187,14 @@ they are in git history (commit 71aedab and earlier) if ever needed.
   the whole workspace. CI builds and tests on real Windows and macOS.
 - Not run yet on a real Windows desktop. Nothing in this round has been seen on screen.
 
-## What to test on Windows (round 5 stages 1 to 3 first)
+## What to test on Windows (round 5 stages 1 to 4 first)
 
+000. Log and policy: open Bank, visit a bank and a blocked site, close Bank, then run
+     `browser.exe --verify-log` (all lines good). Change a host in
+     `%LOCALAPPDATA%\RustBrowser\Logs\bank-activity.log` and run it again (caught).
+     Copy `policy.example.json` to `%LOCALAPPDATA%\RustBrowser\policy.json` and restart:
+     Private is refused, Bank needs Windows Hello and opens only Kotak and Razorpay, and
+     lookalike warnings have no "Open anyway".
 00. Bank protection: open Bank mode (Windows Hello asks; cancel it and Bank stays shut,
     confirm and it opens). Take a screenshot with Win+Shift+S and share the screen in a
     Teams or Zoom call: Bank's window should be missing or black, other modes normal.

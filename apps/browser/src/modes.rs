@@ -18,6 +18,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use engine_system::{Profile, default_suspend_after};
+
+use crate::activity::{self, ActivityLog};
+use crate::policy;
 use serde::{Deserialize, Serialize};
 use site_guard::{
     BANK_SITES, DISTRACTING_SITES, SiteList, find_lookalike, host_of, is_blank, is_local,
@@ -52,24 +55,29 @@ impl Mode {
     }
 }
 
+/// A number of minutes: the policy's, else the setting's, else `default`.
+fn minutes_setting(policy: Option<f64>, var: &str, default: f64) -> f64 {
+    policy
+        .or_else(|| {
+            std::env::var(var)
+                .ok()
+                .and_then(|text| text.trim().parse::<f64>().ok())
+        })
+        .filter(|minutes| minutes.is_finite() && *minutes >= 0.0)
+        .unwrap_or(default)
+}
+
 /// How long a Focus session blocks distracting sites: `RUST_BROWSER_FOCUS_MINUTES`,
 /// 50 by default.
-fn focus_length() -> Duration {
-    let minutes = std::env::var("RUST_BROWSER_FOCUS_MINUTES")
-        .ok()
-        .and_then(|text| text.trim().parse::<f64>().ok())
-        .filter(|minutes| *minutes > 0.0)
-        .unwrap_or(50.0);
-    Duration::from_secs_f64(minutes * 60.0)
+fn focus_length(policy: Option<f64>) -> Duration {
+    let minutes = minutes_setting(policy, "RUST_BROWSER_FOCUS_MINUTES", 50.0);
+    Duration::from_secs_f64(if minutes > 0.0 { minutes } else { 50.0 } * 60.0)
 }
 
 /// How long a background tab stays open unused before its page is closed:
 /// `RUST_BROWSER_SLEEP_MINUTES`, 30 by default, 0 for never.
-pub fn default_sleep_after() -> Option<Duration> {
-    let minutes = std::env::var("RUST_BROWSER_SLEEP_MINUTES")
-        .ok()
-        .and_then(|text| text.trim().parse::<f64>().ok())
-        .unwrap_or(30.0);
+fn sleep_after(policy: Option<f64>) -> Option<Duration> {
+    let minutes = minutes_setting(policy, "RUST_BROWSER_SLEEP_MINUTES", 30.0);
     (minutes > 0.0).then(|| Duration::from_secs_f64(minutes * 60.0))
 }
 
@@ -99,19 +107,133 @@ pub struct Rules {
     allowed: RefCell<HashSet<String>>,
     /// What each stopped address was stopped for, until the browser reads it.
     blocks: RefCell<HashMap<String, Block>>,
+    /// Windows Hello before Bank mode.
+    pub bank_lock: BankLock,
+    /// How long Bank mode stays unlocked while another mode shows.
+    pub unlock_away: Duration,
+    pub clipboard_lifetime: Duration,
+    pub hide_from_capture: bool,
+    /// Warnings outside Bank mode offer "Open anyway".
+    pub open_anyway: bool,
+    /// How long an unused background tab keeps its page in Everyday and Private.
+    pub sleep_after: Option<Duration>,
+    disabled: Vec<Mode>,
+    /// Bank mode's signed log, opened when Bank mode first opens.
+    activity: RefCell<Option<ActivityLog>>,
+    /// Keep the log (and whether opening it has failed).
+    activity_on: Cell<bool>,
+    /// What the log's first line of each run says about the policy.
+    policy_note: Vec<(&'static str, String)>,
+    /// The policy file couldn't be read: tell the user.
+    pub policy_error: Option<String>,
 }
 
 impl Rules {
     pub fn load() -> Rc<Self> {
-        Rc::new(Self {
-            bank_sites: SiteList::with_env(BANK_SITES, "RUST_BROWSER_BANK_SITES"),
-            distracting: SiteList::with_env(DISTRACTING_SITES, "RUST_BROWSER_FOCUS_BLOCK"),
+        Rc::new(Self::from_policy(policy::load()))
+    }
+
+    pub fn from_policy(loaded: policy::Loaded) -> Self {
+        let policy = &loaded.policy;
+        let bank_sites = if policy.bank.only_these_sites {
+            SiteList::new(&policy.bank.sites)
+        } else {
+            let mut sites = SiteList::with_env(BANK_SITES, "RUST_BROWSER_BANK_SITES");
+            sites.extend(&policy.bank.sites);
+            sites
+        };
+        if bank_sites.is_empty() {
+            log::warn!("the policy leaves Bank mode no sites; it opens nothing");
+        }
+        let mut distracting = SiteList::with_env(DISTRACTING_SITES, "RUST_BROWSER_FOCUS_BLOCK");
+        distracting.extend(&policy.focus.block_sites);
+        let disabled = [
+            (Mode::Focus, policy.focus.enabled),
+            (Mode::Bank, policy.bank.enabled),
+            (Mode::Private, policy.private.enabled),
+        ]
+        .into_iter()
+        .filter(|(_, enabled)| *enabled == Some(false))
+        .map(|(mode, _)| mode)
+        .collect();
+        let mut policy_note = vec![(
+            "policy",
+            loaded
+                .path
+                .as_ref()
+                .map_or("none".to_owned(), |path| path.display().to_string()),
+        )];
+        if let Some(digest) = &loaded.digest {
+            policy_note.push(("policy_sha256", digest.clone()));
+        }
+        if loaded.error.is_some() {
+            policy_note.push(("policy_ignored", "the file couldn't be read".to_owned()));
+        }
+        Self {
+            bank_sites,
+            distracting,
             focus_until: Cell::new(None),
-            focus_length: focus_length(),
+            focus_length: focus_length(policy.focus.minutes),
             secure_hosts: RefCell::default(),
             allowed: RefCell::default(),
             blocks: RefCell::default(),
-        })
+            bank_lock: policy.bank.windows_hello.unwrap_or_else(BankLock::from_env),
+            unlock_away: Duration::from_secs_f64(
+                minutes_setting(
+                    policy.bank.unlock_minutes,
+                    "RUST_BROWSER_BANK_UNLOCK_MINUTES",
+                    5.0,
+                ) * 60.0,
+            ),
+            clipboard_lifetime: Duration::from_secs_f64(
+                policy
+                    .bank
+                    .clipboard_seconds
+                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+                    .unwrap_or(30.0),
+            ),
+            hide_from_capture: policy.bank.hide_from_screen_capture.unwrap_or(true),
+            open_anyway: policy.warnings.allow_open_anyway.unwrap_or(true),
+            sleep_after: sleep_after(policy.everyday.sleep_minutes),
+            disabled,
+            activity: RefCell::new(None),
+            activity_on: Cell::new(policy.bank.activity_log.unwrap_or(true)),
+            policy_note,
+            policy_error: loaded.error,
+        }
+    }
+
+    /// Whether the policy lets this mode open.
+    pub fn enabled(&self, mode: Mode) -> bool {
+        !self.disabled.contains(&mode)
+    }
+
+    /// Records a Bank mode event in the signed activity log.
+    pub fn bank_event(&self, event: &str, details: &[(&str, &str)]) {
+        if !self.activity_on.get() {
+            return;
+        }
+        let mut activity = self.activity.borrow_mut();
+        if activity.is_none() {
+            let note: Vec<(&str, &str)> = self
+                .policy_note
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
+            match ActivityLog::open(&activity::log_dir(), &note) {
+                Ok(log) => *activity = Some(log),
+                Err(error) => {
+                    log::error!("Bank activity log: {error:#}");
+                    self.activity_on.set(false);
+                    return;
+                }
+            }
+        }
+        if let Some(log) = activity.as_mut()
+            && let Err(error) = log.record(event, details)
+        {
+            log::error!("Bank activity log: {error:#}");
+        }
     }
 
     /// What a stopped address was stopped for (once; the record is removed).
@@ -131,6 +253,16 @@ impl Rules {
     /// downgrades, then the mode's own list. Returns why the page is stopped, or `None`.
     pub fn check(&self, mode: Mode, url: &str) -> Option<String> {
         let verdict = self.verdict(mode, url);
+        if mode == Mode::Bank
+            && let Some(host) = host_of(url)
+        {
+            match &verdict {
+                None => self.bank_event("page_opened", &[("host", &host)]),
+                Some((_, reason)) => {
+                    self.bank_event("page_stopped", &[("host", &host), ("reason", reason)])
+                }
+            }
+        }
         match &verdict {
             Some((block, reason)) => {
                 log::info!("{} mode stopped {url}: {reason}", mode.label());
@@ -286,7 +418,7 @@ pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
                 navigation_check: Some(check),
                 ..Profile::default()
             },
-            sleep_after: default_sleep_after(),
+            sleep_after: rules.sleep_after,
             wipe: None,
         },
         Mode::Focus => Setup {
@@ -327,7 +459,7 @@ pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
                 suspend_after: default_suspend_after(),
                 navigation_check: Some(check),
             },
-            sleep_after: default_sleep_after(),
+            sleep_after: rules.sleep_after,
             wipe: sealed_dir.map(Wipe),
         },
     }
@@ -437,9 +569,6 @@ impl BankLock {
     }
 }
 
-/// How long Bank mode stays unlocked while another mode is showing.
-pub const BANK_UNLOCK_AWAY: Duration = Duration::from_secs(5 * 60);
-
 /// Watches the clipboard while Bank mode is in use and empties it 30 seconds after a
 /// copy, when Bank mode closes or is left, and when the browser quits. Only on Windows
 /// for now; elsewhere the clipboard can't be watched and this does nothing.
@@ -450,12 +579,22 @@ pub struct ClipboardGuard {
     /// Something was copied while Bank mode was showing; clear it at this time unless
     /// something newer replaces it.
     clear_at: Option<(Instant, u32)>,
+    /// How long a copy made in Bank mode stays on the clipboard.
+    lifetime: Duration,
+    /// How many times it has cleared the clipboard, for the activity log.
+    pub cleared: u32,
 }
 
-/// How long a copy made in Bank mode stays on the clipboard.
-pub const CLIPBOARD_LIFETIME: Duration = Duration::from_secs(30);
-
 impl ClipboardGuard {
+    pub fn new(lifetime: Duration) -> Self {
+        Self {
+            seen: None,
+            clear_at: None,
+            lifetime,
+            cleared: 0,
+        }
+    }
+
     /// Starts watching (on entering Bank mode).
     pub fn watch(&mut self) {
         self.seen = platform::clipboard_sequence();
@@ -469,7 +608,7 @@ impl ClipboardGuard {
         if bank_showing && sequence.is_some() && sequence != self.seen {
             self.seen = sequence;
             if let Some(sequence) = sequence {
-                self.clear_at = Some((now + CLIPBOARD_LIFETIME, sequence));
+                self.clear_at = Some((now + self.lifetime, sequence));
             }
         }
         if let Some((at, copied)) = self.clear_at
@@ -479,6 +618,7 @@ impl ClipboardGuard {
             // Leave it if something else has been copied since.
             if sequence == Some(copied) && platform::clear_clipboard() {
                 log::info!("cleared what was copied in Bank mode");
+                self.cleared += 1;
             }
         }
         if bank_showing && sequence.is_some() {
@@ -496,6 +636,7 @@ impl ClipboardGuard {
             && platform::clear_clipboard()
         {
             log::info!("cleared what was copied in Bank mode");
+            self.cleared += 1;
         }
         self.seen = None;
     }
@@ -514,15 +655,30 @@ mod tests {
     }
 
     fn rules() -> Rules {
-        Rules {
-            bank_sites: SiteList::new(BANK_SITES),
-            distracting: SiteList::new(DISTRACTING_SITES),
-            focus_until: Cell::new(None),
-            focus_length: Duration::from_secs(60),
-            secure_hosts: RefCell::default(),
-            allowed: RefCell::default(),
-            blocks: RefCell::default(),
-        }
+        let mut loaded = policy::Loaded::default();
+        loaded.policy.bank.activity_log = Some(false);
+        let mut rules = Rules::from_policy(loaded);
+        rules.bank_sites = SiteList::new(BANK_SITES);
+        rules.distracting = SiteList::new(DISTRACTING_SITES);
+        rules.focus_length = Duration::from_secs(60);
+        rules
+    }
+
+    #[test]
+    fn the_policy_sets_bank_and_turns_modes_off() {
+        let mut loaded = policy::Loaded {
+            policy: policy::parse(include_str!("../../../policy.example.json")).unwrap(),
+            ..Default::default()
+        };
+        loaded.policy.bank.activity_log = Some(false);
+        let rules = Rules::from_policy(loaded);
+        assert_eq!(rules.bank_lock, BankLock::Require);
+        assert!(!rules.enabled(Mode::Private));
+        assert!(rules.enabled(Mode::Bank));
+        assert!(!rules.open_anyway);
+        assert!(rules.bank_check("https://netbanking.kotak.com/").is_none());
+        assert!(rules.bank_check("https://www.hdfcbank.com/").is_some());
+        assert!(rules.distracting.contains("www.netflix.com"));
     }
 
     #[test]

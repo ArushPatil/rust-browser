@@ -168,6 +168,31 @@ pub fn hide_from_capture(window: isize, hide: bool) -> bool {
     }
 }
 
+/// Seals a secret so only this user on this PC can read it back (Windows DPAPI). Off
+/// Windows it is returned as is for now; macOS should use the Keychain.
+pub fn seal_secret(secret: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        windows_impl::dpapi(secret, true)
+    }
+    #[cfg(not(windows))]
+    {
+        Some(secret.to_vec())
+    }
+}
+
+/// Reads back a secret sealed by [`seal_secret`].
+pub fn unseal_secret(sealed: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        windows_impl::dpapi(sealed, false)
+    }
+    #[cfg(not(windows))]
+    {
+        Some(sealed.to_vec())
+    }
+}
+
 /// How asking the user to confirm it's them (Windows Hello) went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verification {

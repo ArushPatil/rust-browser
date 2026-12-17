@@ -248,3 +248,48 @@ pub(crate) fn verify_user(
         log::warn!("Windows Hello: {error}");
     }
 }
+
+/// Seals (`seal`) or unseals data with DPAPI for the current user.
+pub(crate) fn dpapi(data: &[u8], seal: bool) -> Option<Vec<u8>> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(data.len()).ok()?,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: `input` points at `data`, which outlives the call; DPAPI allocates `output`
+    // with LocalAlloc, and it is copied out and freed below.
+    unsafe {
+        let result = if seal {
+            CryptProtectData(
+                &input,
+                windows::core::w!("Rust Browser"),
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        if let Err(error) = result {
+            log::warn!("DPAPI: {error}");
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(Some(HLOCAL(output.pbData.cast())));
+        Some(bytes)
+    }
+}

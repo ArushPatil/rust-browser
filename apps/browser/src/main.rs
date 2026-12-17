@@ -7,9 +7,11 @@
 // A release build on Windows opens no console window; its log goes to a file instead.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod activity;
 mod address;
 mod app;
 mod modes;
+mod policy;
 mod tabs;
 mod ui;
 
@@ -20,6 +22,9 @@ const LOG_FILTER: &str = "info";
 
 fn main() -> Result<()> {
     init_logging();
+    if std::env::args().nth(1).as_deref() == Some("--verify-log") {
+        return verify_log(std::env::args().nth(2));
+    }
     let start = std::env::args().nth(1).map(|text| address::parse(&text));
     log::info!("Rust Browser {} starting", env!("CARGO_PKG_VERSION"));
 
@@ -31,6 +36,25 @@ fn main() -> Result<()> {
         log::error!("{error:#}");
     }
     result
+}
+
+/// `browser --verify-log [file]`: checks Bank mode's signed activity log (by default the
+/// one in the data folder) against the public key beside it.
+fn verify_log(path: Option<String>) -> Result<()> {
+    let (log, key) = match path {
+        Some(path) => {
+            let log = std::path::PathBuf::from(path);
+            let key = activity::public_key_beside(&log);
+            (log, key)
+        }
+        None => activity::default_paths(),
+    };
+    let lines = activity::verify(&log, &key)?;
+    println!(
+        "{}: all {lines} lines are signed and in order",
+        log.display()
+    );
+    Ok(())
 }
 
 /// Logs to the terminal, or, in a Windows release build (which has no terminal), to

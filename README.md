@@ -65,6 +65,13 @@ unused; it reloads when picked. Closing a tab ends its renderer process. Details
 | `RUST_BROWSER_FOCUS_BLOCK` | none | more sites Focus blocks, comma-separated |
 | `RUST_BROWSER_FOCUS_MINUTES` | 50 | how long a Focus session blocks them |
 | `RUST_BROWSER_BANK_HELLO` | ask | Windows Hello before Bank mode: `ask`, `require` or `off` |
+| `RUST_BROWSER_BANK_UNLOCK_MINUTES` | 5 | how long Bank stays unlocked while another mode shows |
+| `RUST_BROWSER_POLICY` | none | a policy file to use (see `policy.example.json`); it wins over these settings |
+
+A policy file (`%ProgramData%\RustBrowser\policy.json` for the whole PC, or
+`policy.json` in the data folder) sets each mode's rules; see `policy.example.json`.
+Bank mode keeps a signed activity log in `Logs\bank-activity.log`; check it with
+`browser --verify-log`.
 | `RUST_LOG` | info | log detail; a Windows release build logs to `%LOCALAPPDATA%\RustBrowser\browser.log` |
 
 Ads and trackers are blocked with Brave's adblock-rust and the EasyList and EasyPrivacy
