@@ -40,18 +40,20 @@ Done:
   `--low-memory` run (7 checks under a 1.5 GB cap). Both run in CI on Windows. A
   self-test watchdog ends a run whose main loop stands still 90 s, or that doesn't close
   30 s after its report, with exit code 3 and the step it was on.
-- Open: on the 1.5 GB run, the start tab (tab 1) sometimes has no engine info by the end,
-  so it can't sleep and comes back as a new tab after an engine restart. Cause not found.
+- Open: on the 1.5 GB run, the start tab (tab 1) has no engine info by the end, so it
+  can't sleep and comes back as a new tab after an engine restart. It sits on the new tab
+  page in that test, so nothing is lost there, but the cause isn't found.
 
-Measured on the GitHub Windows runner (run for 38e1e32):
-- Startup: first page in 0.8 s warm, 1.5 s on the first launch after a self-test; 10.9 s
-  on a brand-new VM's very first WebView2 start.
-- 20 busy tabs: 1190 MiB; after they sleep 148 MiB; after closing 147 MiB (started 127).
-  Idle CPU with 20 busy pages hidden: 1.1% of one core.
-- Edge's engine killed: interface and page back in 0.76 s with all tabs.
-- 1.5 GB budget: 40 heavy tabs (48 MB each) opened with 0 crashes; memory peaked at 94%
-  of the budget. A page eating all memory crashed, took Edge's engine with it once, and
-  the browser recovered.
+Measured on the GitHub Windows runner (run 50129137758, b8d9745; all 31 checks pass):
+- Startup: ready in 0.9 s warm; 7.5 s on a fresh VM's first WebView2 start.
+- 20 busy tabs: 1199 MiB; after they sleep 147 MiB; after closing 148 MiB (started 124).
+  Idle CPU with 20 busy pages hidden: 1.2% of one core.
+- Waking a sleeping tab: median 185 ms, slowest 222 ms (8 tabs).
+- Edge's engine killed: interface and page back in 0.75 s with all tabs.
+- 1.5 GB budget: 40 heavy tabs (48 MB each) opened with 0 crashes, peak 90% of the
+  budget; all 40 sleeping tabs woke at their pages, median 274 ms, slowest 338 ms. A page
+  eating all memory was stopped and memory went back to 32%. Engine killed: back in
+  0.56 s with all 41 tabs.
 
 Not checked: a real PC's startup and memory, Windows Hello, Bank sites from India
 (hdfc.bank.in doesn't answer GitHub's runners), encrypted DNS (not done), extensions in
