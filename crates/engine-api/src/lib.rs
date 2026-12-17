@@ -166,6 +166,12 @@ impl Shortcut {
                 "=" | "+" => Self::ZoomIn,
                 "-" | "_" => Self::ZoomOut,
                 "0" => Self::ZoomReset,
+                // Safari's keys: Cmd+[ and Cmd+] go back and forward, and with Shift
+                // ({ and } on most layouts) move between tabs.
+                "[" if !shift => Self::Back,
+                "]" if !shift => Self::Forward,
+                "{" | "[" => Self::PrevTab,
+                "}" | "]" => Self::NextTab,
                 digit if digit.len() == 1 && ("1"..="9").contains(&digit) => {
                     Self::TabAt(digit.as_bytes()[0] - b'1')
                 }

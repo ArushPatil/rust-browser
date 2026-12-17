@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Oxide</string>
+	<key>CFBundleExecutable</key>
+	<string>oxide</string>
+	<key>CFBundleIconFile</key>
+	<string>Oxide</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.oxide.browser</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Oxide</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Oxide asks for Touch ID before it opens Bank mode.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A website you are visiting wants to use the camera.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A website you are visiting wants to use the microphone.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>A website you are visiting wants to know your location.</string>
+</dict>
+</plist>

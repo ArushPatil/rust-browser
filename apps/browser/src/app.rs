@@ -480,7 +480,21 @@ impl Space {
     }
 }
 
-/// Windows Hello in front of Bank mode.
+/// What confirms it's the user before Bank mode opens, by name.
+#[cfg(target_os = "macos")]
+macro_rules! unlock {
+    () => {
+        "Touch ID"
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! unlock {
+    () => {
+        "Windows Hello"
+    };
+}
+
+/// Windows Hello (Touch ID on a Mac) in front of Bank mode.
 struct BankGate {
     lock: BankLock,
     /// An answer from Windows Hello, put here by its callback on another thread.
@@ -502,11 +516,15 @@ impl BankGate {
     }
 }
 
-/// The window's native handle (an `HWND` on Windows), or 0.
+/// The window's native handle (an `HWND` on Windows, the window's `NSView` on macOS), or 0.
 fn native_handle(window: &Window) -> isize {
     match window.window_handle().map(|handle| handle.as_raw()) {
         #[cfg(windows)]
         Ok(winit::raw_window_handle::RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+        #[cfg(target_os = "macos")]
+        Ok(winit::raw_window_handle::RawWindowHandle::AppKit(handle)) => {
+            handle.ns_view.as_ptr() as isize
+        }
         _ => 0,
     }
 }
@@ -1321,7 +1339,10 @@ impl Running {
                 self.bank_gate.left_at = None;
                 let hidden = self.rules.hide_from_capture
                     && platform::hide_from_capture(native_handle(&self.main), true);
-                if self.rules.hide_from_capture && !hidden && cfg!(windows) {
+                if self.rules.hide_from_capture
+                    && !hidden
+                    && cfg!(any(windows, target_os = "macos"))
+                {
                     log::warn!("couldn't hide Bank mode from screen capture");
                 }
                 let capture = if hidden { "blocked" } else { "allowed" };
@@ -1386,7 +1407,7 @@ impl Running {
         }
         self.bank_gate.asking = true;
         self.notice = Some(ui::Notice {
-            text: "Confirm it's you with Windows Hello to open Bank mode.".into(),
+            text: concat!("Confirm it's you with ", unlock!(), " to open Bank mode.").into(),
             url: None,
             action: None,
         });
@@ -1417,19 +1438,26 @@ impl Running {
         self.notice = None;
         use platform::Verification as V;
         let (event, by) = match (answer, self.bank_gate.lock) {
-            (V::Verified, _) => ("unlocked", "Windows Hello"),
-            (V::NotSetUp, BankLock::Require) => ("unlock_refused", "Windows Hello isn't set up"),
-            (V::NotSetUp, _) => ("unlocked", "nothing: Windows Hello isn't set up"),
-            (V::NotConfirmed, _) => ("unlock_refused", "Windows Hello didn't confirm"),
+            (V::Verified, _) => ("unlocked", unlock!()),
+            (V::NotSetUp, BankLock::Require) => {
+                ("unlock_refused", concat!(unlock!(), " isn't set up"))
+            }
+            (V::NotSetUp, _) => ("unlocked", concat!("nothing: ", unlock!(), " isn't set up")),
+            (V::NotConfirmed, _) => ("unlock_refused", concat!(unlock!(), " didn't confirm")),
         };
         self.rules.bank_event(event, &[("by", by)]);
         match (answer, self.bank_gate.lock) {
             (V::Verified, _) => self.open_mode(Mode::Bank),
             (V::NotSetUp, BankLock::Require) => {
                 self.notice = Some(ui::Notice {
-                    text: "Bank mode needs Windows Hello, which isn't set up on this PC. \
-                           Set it up in Settings, Accounts, Sign-in options."
-                        .into(),
+                    text: if cfg!(target_os = "macos") {
+                        "Bank mode needs Touch ID or a login password, and this Mac has \
+                         neither. Set one up in System Settings, Touch ID & Password."
+                    } else {
+                        "Bank mode needs Windows Hello, which isn't set up on this PC. \
+                         Set it up in Settings, Accounts, Sign-in options."
+                    }
+                    .into(),
                     url: None,
                     action: None,
                 });
@@ -1437,18 +1465,23 @@ impl Running {
             (V::NotSetUp, _) => {
                 self.open_mode(Mode::Bank);
                 self.notice = Some(ui::Notice {
-                    text: "Windows Hello isn't set up on this PC, so Bank mode opened \
-                           without it."
-                        .into(),
+                    text: concat!(
+                        unlock!(),
+                        " isn't set up here, so Bank mode opened without it."
+                    )
+                    .into(),
                     url: None,
                     action: None,
                 });
             }
             (V::NotConfirmed, _) => {
                 self.notice = Some(ui::Notice {
-                    text: "Bank mode stayed locked because Windows Hello didn't confirm \
-                           it was you."
-                        .into(),
+                    text: concat!(
+                        "Bank mode stayed locked because ",
+                        unlock!(),
+                        " didn't confirm it was you."
+                    )
+                    .into(),
                     url: None,
                     action: None,
                 });
@@ -2022,9 +2055,22 @@ impl App {
             let icon = winit::window::Icon::from_resource(1, None).ok();
             attributes.with_window_icon(icon)
         };
+        // On a Mac the title bar goes too: the page runs to the top edge under a clear
+        // title bar, and the browser's own bar holds the window buttons, as on Windows.
+        #[cfg(target_os = "macos")]
+        let attributes = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attributes
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true)
+                .with_title_hidden(true)
+                .with_titlebar_buttons_hidden(true)
+        };
         let main = Rc::new(event_loop.create_window(attributes)?);
+        platform::install_menu(APP_NAME);
         // One bar at the top: the tab strip, with its own window buttons.
-        let frameless = platform::merge_title_bar(native_handle(&main));
+        let frameless =
+            cfg!(target_os = "macos") || platform::merge_title_bar(native_handle(&main));
         let scale = main.scale_factor();
         let size = main.inner_size();
         // Views paint the window's theme until their page draws, so nothing flashes white.

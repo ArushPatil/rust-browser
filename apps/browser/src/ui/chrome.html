@@ -198,6 +198,8 @@
   #grab { flex: 1; align-self: stretch; min-width: 24px; }
   #edge { position: fixed; top: 0; left: 0; right: 0; height: 4px; cursor: ns-resize; display: none; z-index: 5; }
   body.frameless:not(.maximized) #edge { display: block; }
+  /* A Mac resizes from its own window edges. */
+  body.mac #edge { display: none !important; }
 
   /* ---------- One tab: Safari's single bar ---------- */
   body.compact #strip { display: none; }
@@ -510,6 +512,11 @@
 (() => {
   const send = (message) => window.ipc.postMessage(JSON.stringify(message));
   const $ = (id) => document.getElementById(id);
+  // On a Mac, shortcuts read with the Command key, as Apple writes them.
+  const isMac = /Mac/.test(navigator.platform);
+  document.body.classList.toggle("mac", isMac);
+  const keys = (text) => isMac ? text.replace(/Ctrl\+Shift\+/g, "\u21e7\u2318").replace(/Ctrl\+/g, "\u2318").replace(/Alt\+Left/g, "\u2318[").replace(/Alt\+Right/g, "\u2318]") : text;
+  for (const el of document.querySelectorAll("[title]")) el.title = keys(el.title);
   const tabsEl = $("tabs"), address = $("address"), field = $("field");
   let state = null;
   let editing = false;
@@ -599,7 +606,7 @@
     el.setAttribute("role", "tab");
     const close = document.createElement("button");
     close.className = "close";
-    close.title = "Close tab (Ctrl+W)";
+    close.title = keys("Close tab (Ctrl+W)");
     close.setAttribute("aria-label", "Close tab");
     close.innerHTML = closeIcon;
     close.addEventListener("mousedown", (e) => e.stopPropagation());
@@ -990,7 +997,7 @@
     const star = $("star");
     star.hidden = state.bookmarked === null || state.bookmarked === undefined || editing;
     star.classList.toggle("on", state.bookmarked === true);
-    star.title = state.bookmarked ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)";
+    star.title = keys(state.bookmarked ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)");
     const zoom = $("zoom");
     zoom.hidden = state.zoom === 100;
     zoom.textContent = state.zoom + "%";
@@ -1428,6 +1435,10 @@
     else if (ctrl && (e.key === "=" || e.key === "+")) message = { cmd: "zoom_in" };
     else if (ctrl && (e.key === "-" || e.key === "_")) message = { cmd: "zoom_out" };
     else if (ctrl && e.key === "0") message = { cmd: "zoom_reset" };
+    else if (ctrl && !e.shiftKey && e.key === "[") message = { cmd: "back" };
+    else if (ctrl && !e.shiftKey && e.key === "]") message = { cmd: "forward" };
+    else if (ctrl && (e.key === "{" || (e.shiftKey && e.key === "["))) message = { cmd: "prev_tab" };
+    else if (ctrl && (e.key === "}" || (e.shiftKey && e.key === "]"))) message = { cmd: "next_tab" };
     else if (ctrl && /^[1-9]$/.test(e.key)) message = { cmd: "activate_index", index: Number(e.key) - 1 };
     if (message) { e.preventDefault(); send(message); }
   });

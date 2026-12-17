@@ -7,6 +7,8 @@
 
 use serde::Serialize;
 
+#[cfg(target_os = "macos")]
+mod mac_impl;
 #[cfg(windows)]
 mod windows_impl;
 
@@ -50,9 +52,13 @@ pub fn snapshot_process_tree() -> Result<MemorySnapshot, String> {
     {
         linux_snapshot()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
     {
-        Err("memory measurement is only implemented on Windows and Linux".to_owned())
+        mac_impl::snapshot_process_tree()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        Err("memory measurement is only implemented on Windows, macOS and Linux".to_owned())
     }
 }
 
@@ -142,7 +148,15 @@ pub fn memory_status() -> Option<MemoryStatus> {
     {
         windows_impl::memory_status()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        Some(MemoryStatus {
+            total_bytes: mac_impl::total_memory()?,
+            load_percent: mac_impl::memory_load_percent()?,
+            ..MemoryStatus::default()
+        })
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let total = linux_meminfo("MemTotal:")?;
         Some(MemoryStatus {
@@ -153,7 +167,7 @@ pub fn memory_status() -> Option<MemoryStatus> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn linux_meminfo(name: &str) -> Option<u64> {
     std::fs::read_to_string("/proc/meminfo")
         .ok()?
@@ -219,7 +233,11 @@ pub fn memory_load_percent() -> Option<u32> {
         let available = field("MemAvailable:")?;
         (total > 0).then(|| (100 - available.min(total) * 100 / total) as u32)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_impl::memory_load_percent()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         None
     }
@@ -250,7 +268,11 @@ pub fn clipboard_sequence() -> Option<u32> {
     {
         windows_impl::clipboard_sequence()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_impl::clipboard_sequence()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
@@ -262,7 +284,11 @@ pub fn clear_clipboard() -> bool {
     {
         windows_impl::clear_clipboard()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_impl::clear_clipboard()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
     }
@@ -276,7 +302,11 @@ pub fn hide_from_capture(window: isize, hide: bool) -> bool {
     {
         windows_impl::hide_from_capture(window, hide)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_impl::hide_from_capture(window, hide)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (window, hide);
         false
@@ -299,6 +329,15 @@ pub fn merge_title_bar(window: isize) -> bool {
     }
 }
 
+/// Puts up the Mac menu bar (the app, Edit and Window menus), so copy and paste work in
+/// pages. Does nothing elsewhere.
+pub fn install_menu(app_name: &str) {
+    #[cfg(target_os = "macos")]
+    mac_impl::install_menu(app_name);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app_name;
+}
+
 /// Tells the user something went wrong, in a window of its own (Windows) or on the
 /// terminal (elsewhere). For failures before the browser window exists.
 pub fn show_error(title: &str, text: &str) {
@@ -306,7 +345,11 @@ pub fn show_error(title: &str, text: &str) {
     {
         windows_impl::show_error(title, text);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_impl::show_error(title, text);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         eprintln!("{title}: {text}");
     }
@@ -320,7 +363,10 @@ pub fn process_alive(pid: u32) -> Option<bool> {
     }
     #[cfg(unix)]
     {
-        cfg!(target_os = "linux").then(|| std::path::Path::new(&format!("/proc/{pid}")).exists())
+        // Signal 0 checks the process is there without touching it.
+        // SAFETY: kill with signal 0 sends nothing.
+        let found = unsafe { libc_kill(pid as i32, 0) } == 0;
+        Some(found || std::io::Error::last_os_error().raw_os_error() == Some(1))
     }
     #[cfg(not(any(windows, unix)))]
     {
@@ -335,7 +381,11 @@ pub fn capture_hidden(window: isize) -> Option<bool> {
     {
         windows_impl::capture_hidden(window)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_impl::capture_hidden(window)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = window;
         None
@@ -383,7 +433,12 @@ pub enum Verification {
 pub fn verify_user(window: isize, message: &str, done: Box<dyn FnOnce(Verification) + Send>) {
     #[cfg(windows)]
     windows_impl::verify_user(window, message, done);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        mac_impl::verify_user(message, done);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (window, message);
         done(Verification::NotSetUp);
@@ -475,4 +530,10 @@ mod tests {
         assert!(snapshot.total_private_bytes > 0);
         assert!(snapshot.system_commit_bytes > 0);
     }
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    #[link_name = "kill"]
+    fn libc_kill(pid: i32, signal: i32) -> i32;
 }

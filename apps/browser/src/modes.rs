@@ -611,7 +611,8 @@ pub fn wipe_leftovers() {
 /// Whether Bank mode asks for Windows Hello before it opens. Set with
 /// `RUST_BROWSER_BANK_HELLO`: `ask` (the default on Windows) asks, and opens Bank mode
 /// anyway when Windows Hello isn't set up on the PC; `require` keeps Bank mode shut until
-/// Windows Hello is set up; `off` never asks (the default elsewhere, which has no Hello).
+/// Windows Hello is set up; `off` never asks. On a Mac the same goes for Touch ID (or the
+/// login password); elsewhere the default is `off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BankLock {
@@ -631,7 +632,7 @@ impl BankLock {
     }
 
     pub fn from_env() -> BankLock {
-        let default = if cfg!(windows) {
+        let default = if cfg!(any(windows, target_os = "macos")) {
             BankLock::Ask
         } else {
             BankLock::Off

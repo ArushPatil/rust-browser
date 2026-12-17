@@ -17,6 +17,7 @@ mod hang;
 #[cfg(any(windows, target_os = "macos"))]
 mod imp;
 mod keys;
+mod mac;
 mod profile;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod stub;

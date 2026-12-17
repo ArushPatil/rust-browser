@@ -168,6 +168,28 @@ fn build_tab(
     if let Some(url) = url {
         builder = builder.with_url(url.as_str());
     }
+    #[cfg(target_os = "macos")]
+    {
+        use wry::WebViewBuilderExtDarwin;
+        // A sealed profile (Bank) keeps its own cookies and storage. WebKit's separate
+        // data stores need macOS 14; older systems fall back to the shared store.
+        if let Some(dir) = &shared.profile.data_dir {
+            builder = builder.with_data_store_identifier(crate::mac::store_id(dir));
+        }
+        // WKWebView gives the window no key events while a page has focus, so pages
+        // report browser shortcuts (Cmd+T, Cmd+W, ...) through a small script.
+        let keys = Rc::downgrade(shared);
+        builder = builder
+            .with_initialization_script_for_main_only(crate::mac::KEY_SCRIPT, true)
+            .with_ipc_handler(move |request| {
+                if let Some(shared) = keys.upgrade()
+                    && let Some(shortcut) = crate::mac::shortcut_from_page(request.body())
+                {
+                    shared.shortcuts.borrow_mut().push(shortcut);
+                    shared.wake();
+                }
+            });
+    }
     #[cfg(windows)]
     {
         use wry::WebViewBuilderExtWindows;

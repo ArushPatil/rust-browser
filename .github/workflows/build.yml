@@ -150,12 +150,93 @@ jobs:
           path: Oxide
           if-no-files-found: error
 
-      - name: Upload the browser
-        if: matrix.name != 'windows'
+      - name: Build Oxide.app for Apple silicon and Intel Macs
+        if: matrix.name == 'macos'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          export MACOSX_DEPLOYMENT_TARGET=11.0
+          cargo build -p browser --release --locked --target aarch64-apple-darwin
+          cargo build -p browser --release --locked --target x86_64-apple-darwin
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "browser") | .version')
+          app=Oxide/Oxide.app
+          rm -rf Oxide
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          lipo -create -output "$app/Contents/MacOS/oxide" \
+            target/aarch64-apple-darwin/release/oxide target/x86_64-apple-darwin/release/oxide
+          sed "s/@VERSION@/$version/g" apps/browser/res/mac/Info.plist > "$app/Contents/Info.plist"
+          cp apps/browser/res/mac/Oxide.icns "$app/Contents/Resources/"
+          printf 'APPL????' > "$app/Contents/PkgInfo"
+          plutil -lint "$app/Contents/Info.plist"
+          # Signed by nobody in particular ("ad hoc"): Apple silicon needs a signature to
+          # run at all. Gatekeeper still asks once, as for any app from outside the App Store.
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          lipo -info "$app/Contents/MacOS/oxide"
+          cp policy.example.json TESTING.md Oxide/
+          ls -la "$app/Contents" "$app/Contents/MacOS"
+          du -sh "$app"
+
+      - name: Self-test on a real Mac desktop
+        if: matrix.name == 'macos'
+        timeout-minutes: 20
+        run: |
+          mkdir -p shots
+          sw_vers
+          Oxide/Oxide.app/Contents/MacOS/oxide --self-test "$PWD/shots/selftest-report.json" &
+          pid=$!
+          # The self-test asks for pictures of the screen by writing shot-request files.
+          while kill -0 "$pid" 2>/dev/null; do
+            for request in shots/shot-request-*; do
+              [ -e "$request" ] || continue
+              name="${request##*/shot-request-}"
+              screencapture -x "shots/$name.png" || echo "screenshot $name failed"
+              rm -f "$request"
+            done
+            sleep 0.4
+          done
+          code=0
+          wait "$pid" || code=$?
+          # Print small copies of the pictures, so they can be read from the log.
+          for shot in shots/*.png; do
+            [ -e "$shot" ] || continue
+            sips -s format jpeg -s formatOptions 70 -Z 1280 "$shot" --out /tmp/shot.jpg >/dev/null || continue
+            echo "SHOT-BEGIN $(basename "$shot" .png)"
+            base64 -i /tmp/shot.jpg | tr -d '\n' | fold -w 4000 | sed 's/^/SHOT /'
+            echo
+            echo "SHOT-END"
+          done
+          [ -f shots/selftest-report.json ] && cat shots/selftest-report.json
+          [ -f shots/selftest-report.log ] && grep -E 'self-test |startup:|ERROR|WARN' shots/selftest-report.log || true
+          if [ "$code" -ne 0 ]; then echo "::error::self-test failed (exit code $code)"; exit 1; fi
+
+      - name: Upload the Mac self-test report
+        if: always() && matrix.name == 'macos'
         uses: actions/upload-artifact@v4
         with:
-          name: browser-${{ matrix.name }}
-          path: target/release/oxide${{ matrix.exe }}
+          name: selftest-macos
+          path: |
+            shots/selftest-report.json
+            shots/selftest-report.log
+            shots/*.png
+          if-no-files-found: warn
+
+      - name: Package the Mac build
+        if: matrix.name == 'macos'
+        run: |
+          # ditto keeps the app's signature and permissions, which a plain zip can lose.
+          ditto -c -k --sequesterRsrc --keepParent Oxide Oxide-mac.zip
+          ls -la Oxide-mac.zip
+          echo "ZIP-BEGIN Oxide-mac.zip $(shasum -a 256 Oxide-mac.zip | cut -d' ' -f1)"
+          base64 -i Oxide-mac.zip | tr -d '\n' | fold -w 4000 | sed 's/^/ZIP /'
+          echo
+          echo "ZIP-END"
+
+      - name: Upload the Mac build
+        if: matrix.name == 'macos'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Oxide-mac
+          path: Oxide-mac.zip
           if-no-files-found: error
 
       - name: Self-test on a 1.5 GB memory budget, like a small laptop
@@ -169,3 +250,35 @@ jobs:
           if (Test-Path lowmem\lowmem-report.json) { Get-Content lowmem\lowmem-report.json }
           if (Test-Path lowmem\lowmem-report.log) { Select-String -Path lowmem\lowmem-report.log -Pattern 'self-test |memory|Memory:|restart|stopped|ERROR|WARN' | ForEach-Object { $_.Line } }
           if ($p.ExitCode -ne 0) { Write-Error "low-memory self-test failed (exit code $($p.ExitCode))"; exit 1 }
+
+  # Puts both builds on the repository's Releases page, so they can be downloaded from
+  # GitHub without opening a build. Only for builds started by hand, not every push.
+  release:
+    name: publish
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Oxide-mac
+          path: mac
+      - uses: actions/download-artifact@v4
+        with:
+          name: Oxide-windows
+          path: windows/Oxide
+      - name: Publish the latest test build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          (cd windows && zip -qr ../Oxide-windows.zip Oxide)
+          cp mac/Oxide-mac.zip .
+          sha256sum Oxide-mac.zip Oxide-windows.zip
+          notes="Test build from ${BRANCH} at ${GITHUB_SHA::7}. Oxide-mac.zip runs on Apple silicon and Intel Macs with macOS 11 or later. Oxide-windows.zip runs on Windows 10 and 11. Setup steps are in TESTING.md inside each zip."
+          gh release delete oxide-latest --repo "$REPO" --yes --cleanup-tag || true
+          gh release create oxide-latest Oxide-mac.zip Oxide-windows.zip --repo "$REPO" \
+            --target "$GITHUB_SHA" --prerelease --title "Oxide test build" --notes "$notes"
