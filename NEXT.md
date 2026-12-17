@@ -44,6 +44,12 @@ Done:
   can't sleep and comes back as a new tab after an engine restart. It sits on the new tab
   page in that test, so nothing is lost there, but the cause isn't found.
 
+- Name and icon: the browser is Ruster (window title, exe details, Ruster.exe, the
+  Ruster-windows download, `%LOCALAPPDATA%\Ruster`; an old RustBrowser folder is moved
+  over on first start). Icon: `apps/browser/res/icon.ico`, 1024 px master
+  `res/ruster-1024.png`, drawn by `scripts`-style Python (rust-orange square, white R).
+  Checked on run 50140030629: all 31 checks pass, icon in taskbar and title bar.
+
 Measured on the GitHub Windows runner (run 50129137758, b8d9745; all 31 checks pass):
 - Startup: ready in 0.9 s warm; 7.5 s on a fresh VM's first WebView2 start.
 - 20 busy tabs: 1199 MiB; after they sleep 147 MiB; after closing 148 MiB (started 124).
