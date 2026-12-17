@@ -36,7 +36,7 @@ rustup). Each step below says what it installs.
    git clone https://github.com/ArushPatil/rust-browser.git
    cd rust-browser
    $env:AWS_LC_SYS_PREBUILT_NASM = "1"
-   cargo build -p spike
+   cargo build -p browser -p spike
    ```
    The first build takes 15 to 40 minutes and about 15 GB of disk in `target\`.
 
@@ -66,6 +66,25 @@ On macOS the "system webview" is WKWebView, and memory numbers are not measured 
 still runs and records load times). Memory results only count from Windows.
 
 ## Run it
+
+### The browser (step 2)
+
+```sh
+cargo run -p browser --release            # or: cargo run -p browser --release -- example.com
+```
+
+Or download the `browser-windows` / `browser-macos` artifact from the latest Actions run on
+the `browser-ui` branch. Shortcuts and the engine button are listed in README.md. To make a
+site always open in the system webview, add its host to `sites/webview2-sites.txt` (one per
+line, subdomains included) and rebuild.
+
+What to check on Windows and write into NEXT.md:
+- Tabs, address bar, back/forward/reload work in both engines.
+- Switching a tab's engine with the button, and YouTube opening in Edge by itself.
+- Dark mode in Servo pages (Windows set to dark), and wheel scrolling feels smooth.
+- Anything that flickers, draws over the toolbar, or leaves keyboard focus stuck.
+
+### The spike (step 1)
 
 From the repo root:
 
@@ -105,4 +124,6 @@ Step 1 is done when these are recorded in NEXT.md:
    cargo test --workspace
    ```
 5. Push to a branch and open a pull request; GitHub Actions builds Windows and macOS and
-   uploads the spike app for both.
+   uploads the browser and the spike for both. CI runs on pushes to `main` and on pull
+   requests; for another branch, start it from the Actions tab (**Run workflow**) or with
+   `gh workflow run build.yml --ref <branch>`.

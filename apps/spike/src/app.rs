@@ -255,9 +255,12 @@ impl App {
         let system = if wants_system {
             let parent = main.window_handle()?.as_raw();
             // SAFETY: the main window outlives the engine: `Running` drops engines first.
-            Some(unsafe {
-                engine_system::SystemEngine::new(parent, full(main.inner_size()), self.waker())
-            })
+            Some(
+                unsafe {
+                    engine_system::SystemEngine::new(parent, full(main.inner_size()), self.waker())
+                }
+                .map_err(|e| anyhow!("starting the system webview: {e}"))?,
+            )
         } else {
             None
         };
@@ -473,12 +476,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if is_servo => {
-                // Servo scrolls content up for positive deltas; winit reports the wheel the
-                // other way round, as servoshell's own conversion does.
+                // Wheel notches go to Servo as lines, which the engine scrolls smoothly;
+                // touchpads already send pixels.
                 let (dx, dy, lines) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => {
-                        (f64::from(x) * 76.0, f64::from(y) * 76.0, false)
-                    }
+                    MouseScrollDelta::LineDelta(x, y) => (f64::from(x), f64::from(y), true),
                     MouseScrollDelta::PixelDelta(p) => (p.x, p.y, false),
                 };
                 let (x, y) = (running.cursor.x as f32, running.cursor.y as f32);

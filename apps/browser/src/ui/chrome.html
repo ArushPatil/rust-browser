@@ -1,0 +1,284 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>Rust Browser interface</title>
+<style>
+  /* Heights must add up to ui::HEIGHT (84) in ui.rs. */
+  :root {
+    color-scheme: light dark;
+    --strip: #e8ebef;
+    --tab-hover: #f1f3f6;
+    --tab-active: #ffffff;
+    --bar: #ffffff;
+    --field: #f0f2f5;
+    --field-focus: #ffffff;
+    --text: #1f2328;
+    --muted: #5d6670;
+    --line: #d5d9de;
+    --hover: rgba(0, 0, 0, .06);
+    --press: rgba(0, 0, 0, .10);
+    --accent: #0b6bcb;
+    --servo: #e5622e;
+    --system: #2f7de1;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --strip: #1c1d21;
+      --tab-hover: #25262b;
+      --tab-active: #2d2e34;
+      --bar: #2d2e34;
+      --field: #1f2024;
+      --field-focus: #18191c;
+      --text: #e6e7ea;
+      --muted: #a2a6ad;
+      --line: #3a3c43;
+      --hover: rgba(255, 255, 255, .07);
+      --press: rgba(255, 255, 255, .12);
+      --accent: #5aa2ff;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 84px; overflow: hidden; user-select: none;
+    font: 12.5px "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: var(--text); background: var(--strip);
+  }
+  button {
+    font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0;
+    cursor: default;
+  }
+  svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6;
+        stroke-linecap: round; stroke-linejoin: round; }
+
+  /* Tab strip */
+  #strip {
+    height: 40px; display: flex; align-items: flex-end; padding: 0 6px; gap: 2px;
+  }
+  #tabs {
+    display: flex; align-items: flex-end; gap: 2px; min-width: 0; flex: 0 1 auto;
+    overflow-x: auto; scrollbar-width: none;
+  }
+  #tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    position: relative; height: 34px; flex: 0 1 220px; min-width: 56px; max-width: 220px;
+    display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px;
+    border-radius: 9px 9px 0 0; transition: background .12s ease;
+  }
+  .tab:hover { background: var(--tab-hover); }
+  .tab.active { background: var(--tab-active); }
+  .tab .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .tab .dot.servo { background: var(--servo); }
+  .tab .dot.system { background: var(--system); }
+  .tab .spin {
+    width: 12px; height: 12px; flex: none; border-radius: 50%;
+    border: 2px solid var(--line); border-top-color: var(--accent);
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .tab .title {
+    flex: 1; min-width: 0; white-space: nowrap; overflow: hidden;
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+  .tab .title.crashed { color: #d1453b; }
+  .tab .close {
+    width: 22px; height: 22px; border-radius: 6px; flex: none; display: grid; place-items: center;
+    opacity: .75;
+  }
+  .tab .close:hover { background: var(--hover); opacity: 1; }
+  .tab .close:active { background: var(--press); }
+  .tab:not(.active):not(:hover) .close { opacity: 0; }
+  #new {
+    width: 30px; height: 30px; margin: 0 0 2px 2px; border-radius: 8px; flex: none;
+    display: grid; place-items: center;
+  }
+  #new:hover { background: var(--hover); }
+  #new:active { background: var(--press); }
+
+  /* Toolbar */
+  #bar {
+    height: 44px; display: flex; align-items: center; gap: 2px; padding: 0 8px;
+    background: var(--bar); border-bottom: 1px solid var(--line);
+  }
+  .icon {
+    width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center;
+    transition: background .1s ease;
+  }
+  .icon:hover:not(:disabled) { background: var(--hover); }
+  .icon:active:not(:disabled) { background: var(--press); }
+  .icon:disabled { opacity: .35; }
+  #address {
+    flex: 1; min-width: 80px; height: 32px; margin: 0 6px; padding: 0 14px;
+    font-family: inherit; font-size: 13.5px; color: var(--text);
+    background: var(--field); border: 1px solid transparent; border-radius: 16px; outline: none;
+    transition: background .1s ease, border-color .1s ease;
+  }
+  #address:hover { border-color: var(--line); }
+  #address:focus { background: var(--field-focus); border-color: var(--accent); }
+  #address::placeholder { color: var(--muted); }
+  #engine {
+    height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 12px;
+    border-radius: 15px; border: 1px solid var(--line); color: var(--muted); font-weight: 500;
+  }
+  #engine:hover { background: var(--hover); color: var(--text); }
+  #engine:active { background: var(--press); }
+  #engine .dot { width: 8px; height: 8px; border-radius: 50%; }
+  #engine.servo .dot { background: var(--servo); }
+  #engine.system .dot { background: var(--system); }
+</style>
+</head>
+<body>
+  <div id="strip">
+    <div id="tabs" role="tablist"></div>
+    <button id="new" title="New tab (Ctrl+T)">
+      <svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>
+    </button>
+  </div>
+  <div id="bar">
+    <button class="icon" id="back" title="Back (Alt+Left)" disabled>
+      <svg width="18" height="18" viewBox="0 0 18 18"><path d="M15 9H3.5M8 4 3 9l5 5"/></svg>
+    </button>
+    <button class="icon" id="forward" title="Forward (Alt+Right)" disabled>
+      <svg width="18" height="18" viewBox="0 0 18 18"><path d="M3 9h11.5M10 4l5 5-5 5"/></svg>
+    </button>
+    <button class="icon" id="reload" title="Reload (Ctrl+R)">
+      <svg width="18" height="18" viewBox="0 0 18 18"><path d="M14.5 9a5.5 5.5 0 1 1-1.6-3.9M15 3v3.5h-3.5"/></svg>
+    </button>
+    <input id="address" spellcheck="false" autocomplete="off"
+           placeholder="Search or type a web address">
+    <button id="engine" class="servo" title="">
+      <span class="dot"></span><span id="engine-name">Servo</span>
+    </button>
+  </div>
+<script>
+"use strict";
+(() => {
+  const send = (message) => window.ipc.postMessage(JSON.stringify(message));
+  const $ = (id) => document.getElementById(id);
+  const tabsEl = $("tabs"), address = $("address"), engineBtn = $("engine");
+  let state = null;
+  let editing = false;
+
+  const closeIcon = '<svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg>';
+
+  function renderTabs() {
+    // Reuse elements by id so hover and close buttons don't flicker on every update.
+    const existing = new Map([...tabsEl.children].map((el) => [el.dataset.id, el]));
+    const wanted = new Set();
+    state.tabs.forEach((tab, index) => {
+      const key = String(tab.id);
+      wanted.add(key);
+      let el = existing.get(key);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "tab";
+        el.dataset.id = key;
+        el.setAttribute("role", "tab");
+        const mark = document.createElement("span");
+        const title = document.createElement("span");
+        title.className = "title";
+        const close = document.createElement("button");
+        close.className = "close";
+        close.title = "Close tab (Ctrl+W)";
+        close.innerHTML = closeIcon;
+        close.addEventListener("click", (e) => {
+          e.stopPropagation();
+          send({ cmd: "close_tab", id: tab.id });
+        });
+        el.append(mark, title, close);
+        el.addEventListener("mousedown", (e) => {
+          if (e.button === 0) send({ cmd: "activate", id: tab.id });
+        });
+        el.addEventListener("auxclick", (e) => {
+          if (e.button === 1) send({ cmd: "close_tab", id: tab.id });
+        });
+      }
+      const [mark, title] = el.children;
+      mark.className = tab.loading ? "spin" : "dot " + tab.engine;
+      title.textContent = tab.title;
+      title.classList.toggle("crashed", tab.crashed);
+      el.title = tab.title;
+      el.classList.toggle("active", tab.active);
+      el.setAttribute("aria-selected", tab.active ? "true" : "false");
+      if (tabsEl.children[index] !== el) tabsEl.insertBefore(el, tabsEl.children[index] || null);
+    });
+    for (const [key, el] of existing) if (!wanted.has(key)) el.remove();
+    const active = tabsEl.querySelector(".tab.active");
+    if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function render() {
+    renderTabs();
+    $("back").disabled = !state.canGoBack;
+    $("forward").disabled = !state.canGoForward;
+    if (!editing) address.value = state.address;
+    const system = state.engine === "system";
+    engineBtn.className = state.engine;
+    $("engine-name").textContent = system ? state.systemName : "Servo";
+    engineBtn.title = system
+      ? `This page is shown by ${state.systemName}. Click to try it in Servo.`
+      : `This page is shown by Servo. Click to show it with ${state.systemName} instead.`;
+  }
+
+  window.ui = {
+    update(next) { state = next; render(); },
+    focusAddress() {
+      address.focus();
+      address.select();
+    },
+  };
+
+  address.addEventListener("focus", () => { editing = true; address.select(); });
+  address.addEventListener("blur", () => {
+    editing = false;
+    if (state) address.value = state.address;
+  });
+  address.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && address.value.trim()) {
+      e.preventDefault();
+      send({ cmd: "navigate", text: address.value });
+      editing = false;
+      address.blur();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      editing = false;
+      if (state) address.value = state.address;
+      address.blur();
+      send({ cmd: "focus_page" });
+    }
+  });
+
+  $("new").addEventListener("click", () => send({ cmd: "new_tab" }));
+  $("back").addEventListener("click", () => send({ cmd: "back" }));
+  $("forward").addEventListener("click", () => send({ cmd: "forward" }));
+  $("reload").addEventListener("click", () => send({ cmd: "reload" }));
+  engineBtn.addEventListener("click", () => send({ cmd: "switch_engine" }));
+  // Double-click on empty tab strip space opens a tab, as in other browsers.
+  $("strip").addEventListener("dblclick", (e) => {
+    if (e.target === $("strip") || e.target === tabsEl) send({ cmd: "new_tab" });
+  });
+
+  // Shortcuts while the interface has focus. Servo's area handles the same keys itself.
+  document.addEventListener("keydown", (e) => {
+    const ctrl = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+    let message = null;
+    if (ctrl && key === "t") message = { cmd: "new_tab" };
+    else if (ctrl && key === "w") message = { cmd: "close_tab" };
+    else if (ctrl && key === "l") { window.ui.focusAddress(); e.preventDefault(); return; }
+    else if ((ctrl && key === "r") || e.key === "F5") message = { cmd: "reload" };
+    else if (ctrl && e.key === "Tab") message = { cmd: e.shiftKey ? "prev_tab" : "next_tab" };
+    else if (e.altKey && e.key === "ArrowLeft") message = { cmd: "back" };
+    else if (e.altKey && e.key === "ArrowRight") message = { cmd: "forward" };
+    else if (ctrl && /^[1-9]$/.test(e.key)) message = { cmd: "activate_index", index: Number(e.key) - 1 };
+    if (message) { e.preventDefault(); send(message); }
+  });
+  // No context menu or text selection outside the address bar: this is the browser's frame.
+  document.addEventListener("contextmenu", (e) => { if (e.target !== address) e.preventDefault(); });
+
+  send({ cmd: "ready" });
+})();
+</script>
+</body>
+</html>

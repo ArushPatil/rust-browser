@@ -1,0 +1,30 @@
+# Sites the browser opens in the system webview (WebView2 on Windows, WebKit on macOS)
+# instead of Servo, because Servo can't show them properly yet.
+#
+# One host per line. A line also covers its subdomains: "youtube.com" covers
+# "www.youtube.com" and "m.youtube.com". Lines starting with # are comments.
+#
+# From the Windows sites test (Dec 17, 2026): blank, broken or stopped at a check in Servo.
+youtube.com
+youtu.be
+spotify.com
+figma.com
+netflix.com
+stackoverflow.com
+# Only partly worked in Servo in the same test.
+amazon.in
+flipkart.com
+x.com
+twitter.com
+# Big web apps that need features Servo doesn't have yet (not tested, added to be safe).
+accounts.google.com
+mail.google.com
+docs.google.com
+drive.google.com
+meet.google.com
+calendar.google.com
+web.whatsapp.com
+teams.microsoft.com
+outlook.live.com
+outlook.office.com
+discord.com

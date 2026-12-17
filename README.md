@@ -4,8 +4,9 @@ A desktop browser written in Rust. **Servo** (the Rust web engine) draws pages b
 the **system webview** (WebView2 on Windows, WKWebView on macOS) is the fallback for sites
 Servo can't handle yet. Windows is the main target; macOS works for development.
 
-This repo is at **step 1: the validation spike**. It answers three questions before we
-build the real shell:
+This repo is at **step 2: a browser you can use day to day**, with tabs, an address bar
+and a button to move a tab between engines (`apps/browser`). Step 1, the validation spike
+(`apps/spike`), answered three questions first:
 
 1. Does closing tabs actually give memory back to Windows, in Servo and in WebView2?
 2. Which real sites break in Servo today?
@@ -15,7 +16,33 @@ See [CLAUDE.md](CLAUDE.md) for the plan and conventions, [NEXT.md](NEXT.md) for 
 stands, and [SETUP.md](SETUP.md) for step-by-step setup (written so Claude Code on your own
 machine can follow it).
 
-## Quick start
+## Quick start: the browser
+
+Fastest path, no build: download the `browser-windows` or `browser-macos` artifact from the
+latest run on the repo's **Actions** tab, unzip it and run `browser.exe` (Windows) or
+`./browser` (macOS). To build it yourself:
+
+```sh
+cargo run -p browser --release                 # opens the new tab page
+cargo run -p browser --release -- github.com   # opens an address or a search
+```
+
+| Shortcut | Does |
+|---|---|
+| Ctrl+T / Ctrl+W | new tab / close tab |
+| Ctrl+L | address bar (type an address or search words, Enter; Esc goes back to the page) |
+| Ctrl+R or F5 | reload |
+| Alt+Left / Alt+Right, mouse back/forward buttons | back / forward |
+| Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1..9 | switch tabs |
+
+Middle-click a tab to close it; double-click the empty tab strip for a new tab. Each tab
+shows a dot for its engine (orange: Servo, blue: Edge/WebKit). The button at the right of
+the address bar reopens the tab in the other engine. Sites in
+[sites/webview2-sites.txt](sites/webview2-sites.txt) (YouTube, Spotify, Google sign-in and
+others) always open in the system webview; edit that file and rebuild to change the list.
+Searches go to DuckDuckGo.
+
+## Quick start: the spike
 
 Fastest path, no build: download the `spike-windows` or `spike-macos` artifact from the
 latest run on the repo's **Actions** tab, unzip it, open a terminal in the unzipped folder
@@ -44,11 +71,13 @@ because cargo caches Servo and only our own crates rebuild.
 ## Layout
 
 ```
+apps/browser/        the step 2 browser (tabs, address bar, engine switch; UI in src/ui/chrome.html)
 apps/spike/          the step 1 test app (winit window, layout, the three modes)
 crates/engine-api/   the Engine trait every engine implements; no platform code
 crates/engine-servo/ Servo 0.9.0 behind the trait (pinned to one exact version)
-crates/engine-system/ WebView2 / WKWebView via wry (Windows and macOS only)
+crates/engine-system/ WebView2 / WKWebView via wry, plus the browser's toolbar view (stubs on Linux)
 crates/platform/     OS-specific code: Windows memory measurement lives here only
 sites/sites.txt      the 30 sites the site test loads
+sites/webview2-sites.txt  sites that always open in the system webview
 .claude/skills/      Rust skills for Claude Code (see .claude/skills/SOURCES.md)
 ```

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/browser",
     "apps/spike",
     "crates/engine-api",
     "crates/engine-servo",

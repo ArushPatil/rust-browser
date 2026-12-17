@@ -48,6 +48,22 @@ pub fn snapshot_process_tree() -> Result<MemorySnapshot, String> {
     }
 }
 
+/// Gives keyboard focus to a child window (Servo's area) inside our main window.
+///
+/// Returns false where this isn't implemented; the caller then uses its window toolkit's
+/// own focus call, which works for child windows on macOS but not on Windows.
+pub fn focus_child_window(window: raw_window_handle::RawWindowHandle) -> bool {
+    #[cfg(windows)]
+    {
+        windows_impl::focus_child_window(window)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 /// Formats bytes as mebibytes with one decimal, for logs.
 pub fn mib(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))

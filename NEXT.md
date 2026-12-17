@@ -1,6 +1,33 @@
 # NEXT
 
-Last updated: 2026-12-16 (UTC), end of the first cloud session.
+Last updated: 2026-12-17 (UTC), step 2 started on branch `browser-ui`.
+
+## Step 2: the browser (branch `browser-ui`)
+
+`apps/browser` is a browser to use day to day: tab strip, address bar that also searches
+(DuckDuckGo), back/forward/reload, new tab page, keyboard shortcuts, and a button that
+reopens the tab in the other engine. Servo is the default; hosts in
+`sites/webview2-sites.txt` (from the sites test: YouTube, Spotify, Figma, Netflix, Stack
+Overflow, plus partial ones and Google/WhatsApp/Teams/Outlook/Discord sign-in heavy sites)
+open in the system webview. Pop-ups and `target=_blank` links open as tabs in both engines.
+
+Servo fixes from the side-by-side feedback:
+- Dark mode: Servo now gets the OS theme (`prefers-color-scheme`) at start, on every page
+  load, and when Windows switches theme.
+- Smooth scrolling: wheel notches become 100 px (times the display scale) eased over about
+  45 ms, instead of a jump.
+- Cursor: Servo's cursor changes (hand over links, text beam) now reach the window.
+
+Verified in the cloud (Linux): everything builds, `cargo test`, `cargo clippy -D warnings`
+and `cargo fmt` pass; `engine-system` and `platform` lint clean for
+`x86_64-pc-windows-msvc`. The toolbar page was rendered and looked right in light and dark.
+Not verified: running the browser itself, which needs Windows or macOS.
+
+Known gaps:
+- Shortcuts (Ctrl+T etc.) don't work while a WebView2 page has keyboard focus; click the
+  toolbar first.
+- No stop button, downloads, bookmarks, history or session restore yet.
+- Servo gives back only about 37% of closed tabs' memory (step 1); tab sleeping is step 3.
 
 ## Where things stand
 
@@ -30,14 +57,15 @@ Not verified yet:
 
 ## Next steps
 
-1. On the Windows laptop, either download the `spike-windows` artifact from the latest
-   Actions run (no build needed) or follow SETUP.md to build it. Then run the three modes
-   and record here:
-   - `memory --engine servo` and `memory --engine system` (use `--release`):
-     `one_tab`, `all_tabs`, `after_close_settled` MiB and `returned_fraction`.
-   - `sites`: count of complete / timeout / crashed, and the `looks_right` column.
+1. Try the browser on Windows (`browser-windows` artifact from the latest Actions run on
+   `browser-ui`, or `cargo run -p browser --release`) and record what works, what breaks
+   and anything that feels worse than Edge. SETUP.md lists what to check.
+2. Fix what that turns up, then merge `browser-ui` into `main`.
+3. Step 1 leftovers, recorded below when done:
    - Side by side: flicker, blank frames, z-order with F1 (swap) and F2 (overlap).
-2. Decide step 2's UI approach from what step 1 showed.
+   - Check the 7 sites whose screenshots timed out, at full size.
+   - Rerun `memory --engine servo --settle 30` to see whether Servo's figure keeps falling.
+4. Step 3: tab sleeping (`Engine::suspend_tab` / `resume_tab`) for background Servo tabs.
 
 ## Windows results (laptop, release build, one run each)
 

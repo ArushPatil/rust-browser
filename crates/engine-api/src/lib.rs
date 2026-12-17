@@ -77,6 +77,29 @@ pub struct TabInfo {
     pub load: Option<LoadState>,
     /// Set when the engine reported that this tab's content crashed.
     pub crashed: Option<String>,
+    /// Whether the tab has a page to go back to.
+    pub can_go_back: bool,
+    /// Whether the tab has a page to go forward to.
+    pub can_go_forward: bool,
+}
+
+/// Something an engine did on its own that the shell needs to know about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineEvent {
+    /// A page opened a new tab (a `target=_blank` link or `window.open`). The engine has
+    /// already made the tab and shown it.
+    TabOpenedByPage(TabId),
+    /// A page closed its own tab with `window.close()`. The engine has already closed it.
+    TabClosedByPage(TabId),
+}
+
+/// The system's light or dark appearance, which pages see as `prefers-color-scheme`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Light,
+    Dark,
 }
 
 /// A rectangle in physical pixels, relative to the host window's client area.
@@ -164,6 +187,20 @@ pub trait Engine {
     /// Reload a tab.
     fn reload(&mut self, tab: TabId) -> Result<(), EngineError>;
 
+    /// Go to the previous page in a tab's history.
+    fn go_back(&mut self, tab: TabId) -> Result<(), EngineError>;
+
+    /// Go to the next page in a tab's history.
+    fn go_forward(&mut self, tab: TabId) -> Result<(), EngineError>;
+
+    /// Give keyboard focus to the active tab's page.
+    fn focus(&mut self) {}
+
+    /// Events since the last call, oldest first. Call after [`Engine::pump`].
+    fn take_events(&mut self) -> Vec<EngineEvent> {
+        Vec::new()
+    }
+
     /// Show `tab` and hide the engine's other tabs.
     fn activate(&mut self, tab: TabId) -> Result<(), EngineError>;
 
@@ -189,6 +226,10 @@ pub trait Engine {
         script: &str,
         done: ScriptCallback,
     ) -> Result<(), EngineError>;
+
+    /// The system switched between light and dark mode. Engines that follow the OS by
+    /// themselves (the system webview) ignore this.
+    fn set_theme(&mut self, _theme: Theme) {}
 
     /// Forward input. Engines with their own native window ignore this.
     fn handle_input(&mut self, _event: InputEvent) {}

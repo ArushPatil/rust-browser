@@ -25,10 +25,10 @@ jobs:
           # LLVM, so mozangle's and mozjs's bindgen steps fail there.
           - name: windows
             os: windows-2022
-            exe: spike.exe
+            exe: .exe
           - name: macos
             os: macos-latest
-            exe: spike
+            exe: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -51,8 +51,8 @@ jobs:
           "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
           "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Build the spike
-        run: cargo build -p spike --locked
+      - name: Build the browser and the spike
+        run: cargo build -p browser -p spike --locked
 
       - name: Test
         run: cargo test --workspace --locked
@@ -60,11 +60,18 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --locked -- -D warnings
 
+      - name: Upload the browser
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-${{ matrix.name }}
+          path: target/debug/browser${{ matrix.exe }}
+          if-no-files-found: error
+
       - name: Upload the spike app
         uses: actions/upload-artifact@v4
         with:
           name: spike-${{ matrix.name }}
           path: |
-            target/debug/${{ matrix.exe }}
+            target/debug/spike${{ matrix.exe }}
             sites/sites.txt
           if-no-files-found: error

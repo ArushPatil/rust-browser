@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use engine_api::{
-    Bounds, Engine, EngineError, EngineKind, LoadState, ScriptCallback, TabId, TabIdAllocator,
-    TabInfo, TabOrder, Url,
+    Bounds, Engine, EngineError, EngineEvent, EngineKind, LoadState, ScriptCallback, TabId,
+    TabIdAllocator, TabInfo, TabOrder, Url,
 };
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
@@ -17,7 +17,7 @@ use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// The parent window, re-borrowed for each new child view.
-struct Parent(RawWindowHandle);
+pub(crate) struct Parent(pub(crate) RawWindowHandle);
 
 impl HasWindowHandle for Parent {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
@@ -43,6 +43,9 @@ pub struct SystemEngine {
     pending_scripts: HashMap<u64, ScriptCallback>,
     script_tx: Sender<(u64, String)>,
     script_rx: Receiver<(u64, String)>,
+    /// URLs pages asked to open in a new window, waiting to become tabs in `pump`.
+    popups: Rc<RefCell<Vec<String>>>,
+    events: Vec<EngineEvent>,
 }
 
 impl SystemEngine {
@@ -52,9 +55,13 @@ impl SystemEngine {
     ///
     /// `parent` must be a valid window handle (an `HWND` on Windows, an `NSView` on macOS)
     /// that stays alive for as long as this engine exists.
-    pub unsafe fn new(parent: RawWindowHandle, bounds: Bounds, waker: Waker) -> Self {
+    pub unsafe fn new(
+        parent: RawWindowHandle,
+        bounds: Bounds,
+        waker: Waker,
+    ) -> Result<Self, EngineError> {
         let (script_tx, script_rx) = mpsc::channel();
-        Self {
+        Ok(Self {
             parent: Parent(parent),
             bounds,
             visible: true,
@@ -67,7 +74,9 @@ impl SystemEngine {
             pending_scripts: HashMap::new(),
             script_tx,
             script_rx,
-        }
+            popups: Rc::default(),
+            events: Vec::new(),
+        })
     }
 
     fn rect(&self) -> Rect {
@@ -115,6 +124,12 @@ impl Engine for SystemEngine {
 
         let load_info = self.info.clone();
         let title_info = self.info.clone();
+        let popups = self.popups.clone();
+        let waker = self.waker.clone();
+        // Loads and title changes arrive from WebView2 without waking the shell, so wake it
+        // to let the interface catch up.
+        let load_waker = self.waker.clone();
+        let title_waker = self.waker.clone();
         let webview = WebViewBuilder::new()
             .with_url(url.as_str())
             .with_bounds(self.rect())
@@ -127,15 +142,19 @@ impl Engine for SystemEngine {
                     });
                     info.url = Some(url);
                 }
+                load_waker();
             })
             .with_document_title_changed_handler(move |title| {
                 if let Some(info) = title_info.borrow_mut().get_mut(&tab) {
                     info.title = Some(title);
                 }
+                title_waker();
             })
-            // Pop-ups need real tab support in the shell first (step 2 of the plan).
-            .with_new_window_req_handler(|url, _features| {
-                log::info!("blocked pop-up to {url}");
+            // A target=_blank link or window.open: open it as a tab of ours in `pump`
+            // instead of letting WebView2 make a separate window.
+            .with_new_window_req_handler(move |url, _features| {
+                popups.borrow_mut().push(url);
+                waker();
                 NewWindowResponse::Deny
             })
             .build_as_child(&self.parent)
@@ -170,6 +189,24 @@ impl Engine for SystemEngine {
         self.webview(tab)?.reload().map_err(backend)
     }
 
+    fn go_back(&mut self, tab: TabId) -> Result<(), EngineError> {
+        self.webview(tab)?.go_back().map_err(backend)
+    }
+
+    fn go_forward(&mut self, tab: TabId) -> Result<(), EngineError> {
+        self.webview(tab)?.go_forward().map_err(backend)
+    }
+
+    fn focus(&mut self) {
+        if let Some(webview) = self.order.active().and_then(|tab| self.webviews.get(&tab)) {
+            let _ = webview.focus();
+        }
+    }
+
+    fn take_events(&mut self) -> Vec<EngineEvent> {
+        std::mem::take(&mut self.events)
+    }
+
     fn activate(&mut self, tab: TabId) -> Result<(), EngineError> {
         if !self.order.set_active(tab) {
             return Err(EngineError::NoSuchTab(tab));
@@ -188,8 +225,12 @@ impl Engine for SystemEngine {
 
     fn tab_info(&self, tab: TabId) -> Option<TabInfo> {
         let mut info = self.info.borrow().get(&tab).cloned()?;
-        if let Some(url) = self.webviews.get(&tab).and_then(|w| w.url().ok()) {
-            info.url = Some(url);
+        if let Some(webview) = self.webviews.get(&tab) {
+            if let Ok(url) = webview.url() {
+                info.url = Some(url);
+            }
+            info.can_go_back = webview.can_go_back().unwrap_or(false);
+            info.can_go_forward = webview.can_go_forward().unwrap_or(false);
         }
         Some(info)
     }
@@ -231,6 +272,16 @@ impl Engine for SystemEngine {
     }
 
     fn pump(&mut self) {
+        let popups = std::mem::take(&mut *self.popups.borrow_mut());
+        for url in popups {
+            match Url::parse(&url) {
+                Ok(url) => match self.open_tab(&url) {
+                    Ok(tab) => self.events.push(EngineEvent::TabOpenedByPage(tab)),
+                    Err(error) => log::warn!("opening {url} for a page: {error}"),
+                },
+                Err(error) => log::warn!("page asked to open `{url}`: {error}"),
+            }
+        }
         while let Ok((id, result)) = self.script_rx.try_recv() {
             if let Some(done) = self.pending_scripts.remove(&id) {
                 // wry hands back the value JSON-encoded; unwrap plain strings.

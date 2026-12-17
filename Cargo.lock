@@ -680,6 +680,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "browser"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "engine-api",
+ "engine-servo",
+ "engine-system",
+ "env_logger",
+ "log",
+ "platform",
+ "serde",
+ "serde_json",
+ "url",
+ "winit",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5560,6 +5577,7 @@ dependencies = [
 name = "platform"
 version = "0.1.0"
 dependencies = [
+ "raw-window-handle",
  "serde",
  "windows",
 ]
