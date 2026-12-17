@@ -110,7 +110,7 @@ jobs:
         run: |
           foreach ($run in 1, 2) {
             Start-Process -FilePath target\release\browser.exe -ArgumentList '--startup-time' -Wait
-            $log = Join-Path $env:LOCALAPPDATA 'Ruster\browser.log'
+            $log = Join-Path $env:LOCALAPPDATA 'Oxide\browser.log'
             Write-Output "Run $($run):"
             Select-String -Path $log -Pattern 'startup:' | ForEach-Object { $_.Line }
           }
@@ -130,17 +130,17 @@ jobs:
         if: matrix.name == 'windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force Ruster | Out-Null
-          Copy-Item target\release\browser.exe Ruster\Ruster.exe
-          Copy-Item policy.example.json Ruster\
-          Copy-Item TESTING.md Ruster\
+          New-Item -ItemType Directory -Force Oxide | Out-Null
+          Copy-Item target\release\browser.exe Oxide\Oxide.exe
+          Copy-Item policy.example.json Oxide\
+          Copy-Item TESTING.md Oxide\
 
       - name: Upload the Windows build
         if: matrix.name == 'windows'
         uses: actions/upload-artifact@v4
         with:
-          name: Ruster-windows
-          path: Ruster
+          name: Oxide-windows
+          path: Oxide
           if-no-files-found: error
 
       - name: Upload the browser

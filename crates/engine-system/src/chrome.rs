@@ -20,7 +20,7 @@ pub struct ChromeView {
     _context: WebContext,
 }
 
-/// Where WebView2 keeps the browser's profile: `%LOCALAPPDATA%\Ruster\WebView2`
+/// Where WebView2 keeps the browser's profile: `%LOCALAPPDATA%\Oxide\WebView2`
 /// on Windows. (WKWebView on macOS uses the system's own store.)
 fn profile_dir() -> Option<std::path::PathBuf> {
     let dir = platform::data_dir()?.join("WebView2");
@@ -29,7 +29,7 @@ fn profile_dir() -> Option<std::path::PathBuf> {
 }
 
 /// Unpacked extensions for Everyday and Focus, one folder each:
-/// `%LOCALAPPDATA%\Ruster\Extensions`.
+/// `%LOCALAPPDATA%\Oxide\Extensions`.
 #[cfg(windows)]
 fn extensions_dir() -> Option<std::path::PathBuf> {
     let dir = platform::data_dir()?.join("Extensions");

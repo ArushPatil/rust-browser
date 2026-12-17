@@ -374,10 +374,10 @@ pub fn verify_user(window: isize, message: &str, done: Box<dyn FnOnce(Verificati
     }
 }
 
-/// Where the browser keeps its profile and log: `%LOCALAPPDATA%\Ruster` on
-/// Windows, `~/Library/Application Support/Ruster` on macOS,
-/// `$XDG_DATA_HOME/ruster` (or `~/.local/share/ruster`) elsewhere. A folder from before
-/// the browser was named Ruster (`RustBrowser`, `rust-browser`) is moved over the first
+/// Where the browser keeps its profile and log: `%LOCALAPPDATA%\Oxide` on
+/// Windows, `~/Library/Application Support/Oxide` on macOS,
+/// `$XDG_DATA_HOME/oxide` (or `~/.local/share/oxide`) elsewhere. A folder from before
+/// the browser was named Oxide (`Ruster`, `RustBrowser`) is moved over the first
 /// time, so bookmarks and sign-ins are kept.
 pub fn data_dir() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
@@ -387,23 +387,26 @@ pub fn data_dir() -> Option<std::path::PathBuf> {
             .map(PathBuf::from)
     };
     let dir = if cfg!(windows) {
-        env("LOCALAPPDATA")?.join("Ruster")
+        env("LOCALAPPDATA")?.join("Oxide")
     } else if cfg!(target_os = "macos") {
-        env("HOME")?.join("Library/Application Support/Ruster")
+        env("HOME")?.join("Library/Application Support/Oxide")
     } else {
         env("XDG_DATA_HOME")
             .or_else(|| env("HOME").map(|home| home.join(".local/share")))?
-            .join("ruster")
+            .join("oxide")
     };
     if !dir.exists()
         && let Some(parent) = dir.parent()
     {
-        let old = parent.join(if cfg!(any(windows, target_os = "macos")) {
-            "RustBrowser"
+        let names: &[&str] = if cfg!(any(windows, target_os = "macos")) {
+            &["Ruster", "RustBrowser"]
         } else {
-            "rust-browser"
-        });
-        if old.is_dir()
+            &["ruster", "rust-browser"]
+        };
+        if let Some(old) = names
+            .iter()
+            .map(|name| parent.join(name))
+            .find(|old| old.is_dir())
             && let Err(error) = std::fs::rename(&old, &dir)
         {
             log::warn!("moving {} to {}: {error}", old.display(), dir.display());
@@ -414,8 +417,8 @@ pub fn data_dir() -> Option<std::path::PathBuf> {
 }
 
 /// The folder for the browser's caches (HTTP cache, ad block lists), created if needed.
-/// `%LOCALAPPDATA%\Ruster\Cache` on Windows, `~/Library/Caches/Ruster` on macOS,
-/// `$XDG_CACHE_HOME/ruster` (or `~/.cache/ruster`) elsewhere.
+/// `%LOCALAPPDATA%\Oxide\Cache` on Windows, `~/Library/Caches/Oxide` on macOS,
+/// `$XDG_CACHE_HOME/oxide` (or `~/.cache/oxide`) elsewhere.
 pub fn cache_dir() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     let env = |name: &str| {
@@ -424,13 +427,13 @@ pub fn cache_dir() -> Option<std::path::PathBuf> {
             .map(PathBuf::from)
     };
     let dir = if cfg!(windows) {
-        env("LOCALAPPDATA")?.join("Ruster").join("Cache")
+        env("LOCALAPPDATA")?.join("Oxide").join("Cache")
     } else if cfg!(target_os = "macos") {
-        env("HOME")?.join("Library/Caches/Ruster")
+        env("HOME")?.join("Library/Caches/Oxide")
     } else {
         env("XDG_CACHE_HOME")
             .or_else(|| env("HOME").map(|home| home.join(".cache")))?
-            .join("ruster")
+            .join("oxide")
     };
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)

@@ -13,12 +13,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName",      "Ruster"
-      VALUE "FileDescription",  "Ruster"
+      VALUE "CompanyName",      "Oxide"
+      VALUE "FileDescription",  "Oxide"
       VALUE "FileVersion",      VERSION_TEXT
-      VALUE "InternalName",     "Ruster"
-      VALUE "OriginalFilename", "Ruster.exe"
-      VALUE "ProductName",      "Ruster"
+      VALUE "InternalName",     "Oxide"
+      VALUE "OriginalFilename", "Oxide.exe"
+      VALUE "ProductName",      "Oxide"
       VALUE "ProductVersion",   VERSION_TEXT
     END
   END

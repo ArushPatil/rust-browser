@@ -32,7 +32,7 @@ use crate::{address, ui};
 #[path = "selftest.rs"]
 pub mod selftest;
 
-const APP_NAME: &str = "Ruster";
+const APP_NAME: &str = "Oxide";
 
 #[derive(Debug, Clone, Copy)]
 pub enum UserEvent {
@@ -1336,7 +1336,7 @@ impl Running {
         let waker = self.waker.clone();
         platform::verify_user(
             native_handle(&self.main),
-            "Open Bank mode in Ruster",
+            "Open Bank mode in Oxide",
             Box::new(move |verification| {
                 if let Ok(mut slot) = answer.lock() {
                     *slot = Some(verification);
