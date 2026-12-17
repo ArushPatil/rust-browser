@@ -171,6 +171,8 @@ pub struct SelfTest {
     report_path: PathBuf,
     data_dir: PathBuf,
     base: String,
+    /// How tall the suggestion list opened, in logical pixels.
+    list_height: u32,
     began: Instant,
     step: usize,
     step_began: Instant,
@@ -227,6 +229,7 @@ impl SelfTest {
             report_path,
             data_dir,
             base: format!("http://127.0.0.1:{port}"),
+            list_height: 0,
             began,
             step: 0,
             step_began: Instant::now(),
@@ -303,6 +306,7 @@ impl SelfTest {
                 "link trackers are removed and sites are asked not to track",
                 Self::privacy,
             ),
+            ("the address bar suggests as you type", Self::suggestions),
             ("YouTube's ads are taken out", Self::youtube),
             ("Focus blocks distracting sites", Self::focus),
             ("Bank opens sealed and refuses other sites", Self::bank),
@@ -1292,6 +1296,67 @@ impl SelfTest {
             ))
         } else {
             Progress::Fail(format!("loaded {url}; the page saw \"{title}\""))
+        }
+    }
+
+    /// Checks visited pages are kept for suggestions, then types in the address bar and
+    /// waits for the list to open under it, and to close again.
+    fn suggestions(&mut self, r: &mut Running) -> Progress {
+        const TYPE: &str = "(() => { const a = document.getElementById('address'); a.focus(); a.value = 'wea'; a.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'a' })); })();";
+        match self.stage {
+            0 => {
+                let host = crate::history::bare(&self.base).to_owned();
+                let typed = &host[..4];
+                let expected = &host[4..];
+                let filled = r.history.completion(typed);
+                if filled.as_deref() != Some(expected) {
+                    return Progress::Fail(format!(
+                        "typing {typed} fills in {filled:?}, not {expected} (pages visited aren't kept?)"
+                    ));
+                }
+                r.focus_address(false);
+                r.chrome.run_script(TYPE);
+                self.stage = 1;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 => {
+                if r.suggest_height > 0 && (r.remote_answers > 0 || self.after(6)) {
+                    self.screenshot("7-suggestions");
+                    self.stage = 2;
+                    self.mark = Instant::now();
+                } else if self.after(15) {
+                    return Progress::Fail("typing in the address bar opened no list".into());
+                }
+                Progress::Wait
+            }
+            2 if self.after(2) => {
+                self.stage = 3;
+                self.mark = Instant::now();
+                self.list_height = r.suggest_height;
+                r.chrome
+                    .run_script("document.getElementById('address').blur();");
+                r.focus_page();
+                Progress::Wait
+            }
+            3 => {
+                if r.suggest_height == 0 {
+                    let google = if r.remote_answers > 0 {
+                        "with the search engine's suggestions"
+                    } else {
+                        "without the search engine's suggestions (no answer)"
+                    };
+                    return Progress::Pass(format!(
+                        "visited pages fill in; the list opened {} px tall {google} and closed",
+                        self.list_height
+                    ));
+                }
+                if self.after(5) {
+                    return Progress::Fail("the list didn't close".into());
+                }
+                Progress::Wait
+            }
+            _ => Progress::Wait,
         }
     }
 

@@ -122,6 +122,8 @@ impl ChromeView {
         match self.never {}
     }
 
+    pub fn raise(&self) {}
+
     pub fn run_script(&self, _script: &str) {
         match self.never {}
     }

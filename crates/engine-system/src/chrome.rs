@@ -112,6 +112,33 @@ impl ChromeView {
         }
     }
 
+    /// Puts the interface above the tabs' views, for the suggestion list that hangs over
+    /// the top of the page.
+    pub fn raise(&self) {
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+            };
+            use wry::WebViewExtWindows;
+            // SAFETY: the view's own window, alive as long as the view.
+            let result = unsafe {
+                SetWindowPos(
+                    self.webview.hwnd(),
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            };
+            if let Err(error) = result {
+                log::debug!("raising the interface: {error}");
+            }
+        }
+    }
+
     /// Runs `script` in the interface page.
     pub fn run_script(&self, script: &str) {
         if let Err(error) = self.webview.evaluate_script(script) {

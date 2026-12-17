@@ -64,6 +64,15 @@ pub enum Command {
     StartFocus,
     /// Bookmark the page showing, or remove its bookmark.
     ToggleBookmark,
+    /// Someone is typing in the address bar: send suggestions for `text`.
+    Suggest {
+        text: String,
+    },
+    /// The suggestion list under the toolbar is `height` logical pixels tall (0 when it
+    /// closes), so the interface view grows over the top of the page to show it.
+    SuggestHeight {
+        height: u32,
+    },
 }
 
 impl Command {

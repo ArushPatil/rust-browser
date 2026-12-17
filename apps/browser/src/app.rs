@@ -518,6 +518,15 @@ struct Running {
     clipboard: ClipboardGuard,
     bank_gate: BankGate,
     bookmarks: crate::bookmarks::Bookmarks,
+    history: crate::history::History,
+    /// The search engine's suggestions, started the first time someone types.
+    remote: Option<crate::suggest::Remote>,
+    /// What the address bar held when suggestions were last asked for.
+    suggest_query: String,
+    /// Height of the suggestion list in logical pixels, 0 when closed.
+    suggest_height: u32,
+    /// How many times the search engine sent suggestions (for the self-test).
+    remote_answers: usize,
     // Field order matters: tabs share the interface's browser process, and both drop
     // before the window they draw into.
     /// The mode showing.
@@ -581,12 +590,20 @@ impl Running {
 
     fn relayout(&mut self) {
         let size = self.main.inner_size();
+        let list = if self.fullscreen {
+            0
+        } else {
+            (f64::from(self.suggest_height) * self.main.scale_factor()).round() as u32
+        };
         self.chrome.set_bounds(Bounds {
             x: 0,
             y: 0,
             width: size.width,
-            height: self.chrome_height().min(size.height),
+            height: (self.chrome_height() + list).min(size.height),
         });
+        if list > 0 {
+            self.chrome.raise();
+        }
         let page = self.page_bounds();
         self.space.system.set_bounds(page);
         for space in &mut self.parked {
@@ -1494,7 +1511,18 @@ impl Running {
                 self.shown = None;
                 self.interface_loads += 1;
             }
-            C::Navigate { text } => self.navigate(&text),
+            C::Navigate { text } => {
+                self.close_suggestions();
+                self.navigate(&text);
+            }
+            C::Suggest { text } => self.suggest(text),
+            C::SuggestHeight { height } => {
+                let height = height.min(560);
+                if height != self.suggest_height {
+                    self.suggest_height = height;
+                    self.relayout();
+                }
+            }
             C::NewTab => self.open_new_tab(None),
             C::CloseTab { id } => {
                 if let Some(id) = id.or(active.map(|tab| tab.id)) {
@@ -1593,6 +1621,53 @@ impl Running {
         true
     }
 
+    /// Sends the interface suggestions for what's in the address bar: history and bookmarks
+    /// at once, then the search engine's when they come (Everyday and Focus only).
+    fn suggest(&mut self, text: String) {
+        let mode = self.space.mode;
+        if mode == Mode::Bank {
+            return;
+        }
+        let rows = crate::suggest::build(&text, Some(&self.history), self.bookmarks.items(), &[]);
+        self.chrome.run_script(&rows.script());
+        let remote_ok = matches!(mode, Mode::Everyday | Mode::Focus)
+            && !crate::suggest::looks_like_address(&text)
+            && !text.trim().is_empty()
+            && text.len() <= 200
+            && std::env::var("RUST_BROWSER_SUGGEST").map_or(true, |value| value != "0");
+        self.suggest_query = text;
+        if remote_ok {
+            let waker = self.waker.clone();
+            self.remote
+                .get_or_insert_with(|| crate::suggest::Remote::start(waker))
+                .ask(&self.suggest_query);
+        }
+    }
+
+    /// Adds the search engine's suggestions once they come, if the text is still the same.
+    fn take_remote_suggestions(&mut self) {
+        let Some((query, found)) = self.remote.as_ref().and_then(|remote| remote.take()) else {
+            return;
+        };
+        if !found.is_empty() {
+            self.remote_answers += 1;
+        }
+        if query != self.suggest_query || self.suggest_height == 0 && found.is_empty() {
+            return;
+        }
+        let rows =
+            crate::suggest::build(&query, Some(&self.history), self.bookmarks.items(), &found);
+        self.chrome.run_script(&rows.script());
+    }
+
+    fn close_suggestions(&mut self) {
+        self.suggest_query.clear();
+        if self.suggest_height != 0 {
+            self.suggest_height = 0;
+            self.relayout();
+        }
+    }
+
     /// Sends the interface the current state if it changed, and updates the window title.
     fn sync_interface(&mut self) {
         here("sync_interface");
@@ -1652,8 +1727,16 @@ impl Running {
         let info = active_info.map(|(_, info)| info).unwrap_or_default();
         let address = info
             .url
+            .clone()
             .filter(|url| !ui::is_new_tab(url))
             .unwrap_or_default();
+        if keeps_bookmarks(self.space.mode)
+            && info.crashed.is_none()
+            && info.load == Some(engine_api::LoadState::Complete)
+        {
+            self.history
+                .visit(active_id, &address, info.title.as_deref().unwrap_or(""));
+        }
         let mode = match self.space.mode {
             Mode::Everyday => String::new(),
             other => format!(" - {}", other.label()),
@@ -1904,6 +1987,11 @@ impl App {
             clipboard: ClipboardGuard::new(rules.clipboard_lifetime),
             bank_gate: BankGate::new(rules.bank_lock),
             bookmarks: crate::bookmarks::Bookmarks::load(),
+            history: crate::history::History::load(),
+            remote: None,
+            suggest_query: String::new(),
+            suggest_height: 0,
+            remote_answers: 0,
             rules,
             space: everyday,
             parked: Vec::new(),
@@ -1953,6 +2041,8 @@ impl App {
         };
         running.check_windows_hello();
         running.pump();
+        running.take_remote_suggestions();
+        running.history.save_if_due();
         if let Some(error) = running.fatal.take() {
             self.error = Some(error);
             event_loop.exit();

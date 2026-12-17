@@ -5,109 +5,123 @@
 <meta name="color-scheme" content="light dark">
 <title>Oxide interface</title>
 <style>
-  /* Heights must add up to ui::HEIGHT (84) in ui.rs. */
+  /* Heights must add up to ui::HEIGHT (84) in ui.rs. Below them hangs the suggestion
+     list; the browser grows this view over the page while it shows. */
   :root {
     color-scheme: light dark;
-    --strip: #e8ebef;
-    --tab-hover: #f1f3f6;
-    --tab-active: #ffffff;
-    --bar: #ffffff;
-    --field: #f0f2f5;
-    --field-focus: #ffffff;
-    --text: #1f2328;
-    --muted: #5d6670;
-    --line: #d5d9de;
-    --hover: rgba(0, 0, 0, .06);
-    --press: rgba(0, 0, 0, .10);
-    --accent: #0b6bcb;
+    --chrome: #f3f3f6;
+    --chrome-edge: rgba(0, 0, 0, .10);
+    --glass: rgba(255, 255, 255, .62);
+    --glass-strong: #ffffff;
+    --edge: rgba(0, 0, 0, .08);
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --hover: rgba(0, 0, 0, .05);
+    --press: rgba(0, 0, 0, .09);
+    --accent: #0b7dc1;
+    --ring: rgba(11, 125, 193, .28);
+    --lift: 0 .5px 1px rgba(0, 0, 0, .10), 0 2px 6px rgba(0, 0, 0, .06);
+    --shine: inset 0 .5px 0 rgba(255, 255, 255, .9);
+    --mode-ink: var(--text);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --strip: #1c1d21;
-      --tab-hover: #25262b;
-      --tab-active: #2d2e34;
-      --bar: #2d2e34;
-      --field: #1f2024;
-      --field-focus: #18191c;
-      --text: #e6e7ea;
-      --muted: #a2a6ad;
-      --line: #3a3c43;
+      --chrome: #222226;
+      --chrome-edge: rgba(0, 0, 0, .6);
+      --glass: rgba(255, 255, 255, .07);
+      --glass-strong: rgba(255, 255, 255, .14);
+      --edge: rgba(255, 255, 255, .09);
+      --text: #f5f5f7;
+      --muted: #98989d;
       --hover: rgba(255, 255, 255, .07);
       --press: rgba(255, 255, 255, .12);
-      --accent: #5aa2ff;
+      --accent: #45b8e8;
+      --ring: rgba(69, 184, 232, .32);
+      --lift: 0 .5px 1px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .3);
+      --shine: inset 0 .5px 0 rgba(255, 255, 255, .12);
     }
   }
   * { box-sizing: border-box; }
   html, body {
-    margin: 0; height: 84px; overflow: hidden; user-select: none;
-    font: 12.5px "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-    color: var(--text); background: var(--strip);
+    margin: 0; height: 100%; overflow: hidden; user-select: none;
+    font: 12.5px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    color: var(--text); background: var(--chrome);
   }
   button {
     font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0;
     cursor: default;
   }
-  svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6;
+  svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5;
         stroke-linecap: round; stroke-linejoin: round; }
+  /* Apple's continuous corners where the engine draws them, plain rounding elsewhere. */
+  .sq { border-radius: 9px; }
+  @supports (corner-shape: squircle) {
+    .sq { corner-shape: squircle; border-radius: 15px; }
+    .tab, #new, .icon { corner-shape: squircle; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .tab, .icon, #new, #modes button, #field, .row { transition: background .18s ease, box-shadow .18s ease, color .18s ease, opacity .18s ease; }
+  }
 
   /* Tab strip */
   #strip {
-    height: 40px; display: flex; align-items: flex-end; padding: 0 6px; gap: 2px;
+    height: 40px; display: flex; align-items: center; padding: 4px 8px 0; gap: 4px;
   }
   #tabs {
-    display: flex; align-items: flex-end; gap: 2px; min-width: 0; flex: 0 1 auto;
-    overflow-x: auto; scrollbar-width: none;
+    display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto;
+    overflow-x: auto; scrollbar-width: none; padding: 2px 1px;
   }
   #tabs::-webkit-scrollbar { display: none; }
   .tab {
-    position: relative; height: 34px; width: 220px; flex: 0 1 220px; min-width: 56px; max-width: 220px;
-    display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px;
-    border-radius: 9px 9px 0 0; transition: background .12s ease;
+    position: relative; height: 30px; width: 220px; flex: 0 1 220px; min-width: 56px; max-width: 220px;
+    display: flex; align-items: center; gap: 8px; padding: 0 5px 0 11px;
+    border-radius: 9px; color: var(--muted);
   }
-  .tab:hover { background: var(--tab-hover); }
-  .tab.active { background: var(--tab-active); }
+  @supports (corner-shape: squircle) { .tab { border-radius: 15px; } }
+  .tab:hover { background: var(--hover); color: var(--text); }
+  .tab.active { background: var(--glass-strong); color: var(--text); box-shadow: var(--lift), var(--shine); }
   .tab .mark { position: relative; width: 16px; height: 16px; flex: none;
                display: grid; place-items: center; }
-  .tab .mark img { width: 16px; height: 16px; border-radius: 3px; display: block; }
-  .tab .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-  /* A site with no icon gets a plain dot. */
-  .tab .dot { background: var(--muted); opacity: .6; }
-  .tab.asleep .title, .tab.asleep .mark { opacity: .55; }
+  .tab .mark img { width: 16px; height: 16px; border-radius: 4px; display: block; }
+  .tab .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); opacity: .55; }
+  .tab.asleep .title, .tab.asleep .mark, .tab.asleep .dot { opacity: .5; }
   .tab .spin {
     width: 12px; height: 12px; flex: none; border-radius: 50%;
-    border: 2px solid var(--line); border-top-color: var(--accent);
+    border: 1.75px solid var(--edge); border-top-color: var(--accent);
     animation: spin .8s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
   .tab .title {
-    flex: 1; min-width: 0; white-space: nowrap; overflow: hidden;
+    flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; font-weight: 500;
     mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
   }
-  .tab .title.crashed { color: #d1453b; }
+  .tab .title.crashed { color: #e5484d; }
   .tab .close {
-    width: 22px; height: 22px; border-radius: 6px; flex: none; display: grid; place-items: center;
-    opacity: .75;
+    width: 20px; height: 20px; border-radius: 6px; flex: none; display: grid; place-items: center;
+    opacity: .7;
   }
   .tab .close:hover { background: var(--hover); opacity: 1; }
   .tab .close:active { background: var(--press); }
   .tab:not(.active):not(:hover) .close { opacity: 0; }
   #new {
-    width: 30px; height: 30px; margin: 0 0 2px 2px; border-radius: 8px; flex: none;
+    width: 28px; height: 28px; border-radius: 8px; flex: none; color: var(--muted);
     display: grid; place-items: center;
   }
-  #new:hover { background: var(--hover); }
+  @supports (corner-shape: squircle) { #new { border-radius: 14px; } }
+  #new:hover { background: var(--hover); color: var(--text); }
   #new:active { background: var(--press); }
 
   /* Toolbar */
   #bar {
     position: relative;
-    height: 44px; display: flex; align-items: center; gap: 2px; padding: 0 8px;
-    background: var(--bar); border-bottom: 1px solid var(--line);
+    height: 44px; display: flex; align-items: center; gap: 2px; padding: 0 8px 2px;
+    border-bottom: .5px solid var(--chrome-edge);
   }
   /* A thin moving line along the bottom while the page loads. */
   #bar.loading::after {
     content: ""; position: absolute; left: 0; bottom: -1px; height: 2px; width: 30%;
-    background: var(--accent); border-radius: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
     animation: load 1.1s ease-in-out 9; /* stops after ~10 s, so a stuck page costs no CPU */
   }
   @keyframes load { from { left: -30%; } to { left: 100%; } }
@@ -115,108 +129,125 @@
     #bar.loading::after { animation: none; left: 0; width: 100%; opacity: .5; }
   }
   .icon {
-    width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center;
-    transition: background .1s ease;
+    width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; color: var(--muted);
   }
-  .icon:hover:not(:disabled) { background: var(--hover); }
+  @supports (corner-shape: squircle) { .icon { border-radius: 16px; } }
+  .icon:hover:not(:disabled) { background: var(--hover); color: var(--text); }
   .icon:active:not(:disabled) { background: var(--press); }
   .icon:disabled { opacity: .35; }
   #field {
-    flex: 1; min-width: 200px; height: 32px; margin: 0 6px; padding: 0 4px 0 10px;
+    flex: 1; min-width: 200px; height: 34px; margin: 0 8px; padding: 0 4px 0 12px;
     display: flex; align-items: center; gap: 6px;
-    background: var(--field); border: 1px solid transparent; border-radius: 16px;
-    transition: background .1s ease, border-color .1s ease, box-shadow .1s ease;
+    background: var(--glass); border: .5px solid var(--edge); border-radius: 11px;
+    box-shadow: var(--shine);
   }
-  #field:hover { border-color: var(--line); }
+  @supports (corner-shape: squircle) { #field { corner-shape: squircle; border-radius: 18px; } }
+  #field:hover { background: var(--glass-strong); }
   #field:focus-within {
-    background: var(--field-focus); border-color: var(--accent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+    background: var(--glass-strong); border-color: var(--accent);
+    box-shadow: 0 0 0 3.5px var(--ring), var(--lift);
   }
   #address {
     flex: 1; min-width: 0; height: 100%; padding: 0 2px; border: 0; outline: none;
     background: none; font-family: inherit; font-size: 13.5px; color: var(--text);
+    letter-spacing: -.005em;
   }
   #address::placeholder { color: var(--muted); }
+  #address::selection { background: var(--ring); }
   #site { flex: none; display: flex; align-items: center; gap: 4px; color: var(--muted);
           font-size: 12px; white-space: nowrap; }
   #site[hidden] { display: none; }
-  #site.insecure { color: #b35900; font-weight: 500; }
-  @media (prefers-color-scheme: dark) { #site.insecure { color: #f0a050; } }
+  #site.insecure { color: #c45f00; font-weight: 500; }
+  @media (prefers-color-scheme: dark) { #site.insecure { color: #ffa94d; } }
   #star { width: 26px; height: 26px; border-radius: 13px; flex: none; display: grid;
           place-items: center; color: var(--muted); }
   #star:hover { background: var(--hover); color: var(--text); }
   #star[hidden] { display: none; }
-  #star.on { color: var(--accent); }
+  #star.on { color: #f5a623; }
   #star.on svg { fill: currentColor; }
   #zoom {
-    height: 28px; padding: 0 10px; margin-right: 4px; border-radius: 14px; color: var(--muted);
-    font-weight: 500; border: 1px solid var(--line);
+    height: 26px; padding: 0 10px; margin-right: 4px; border-radius: 13px; color: var(--muted);
+    font-weight: 500; background: var(--glass); border: .5px solid var(--edge);
   }
-  #zoom:hover { background: var(--hover); color: var(--text); }
+  #zoom:hover { background: var(--glass-strong); color: var(--text); }
   #zoom[hidden] { display: none; }
 
-  /* Modes */
+  /* Modes: a segmented control */
   #modes {
     display: flex; gap: 2px; padding: 2px; margin-left: 4px; border-radius: 10px;
-    background: var(--field); flex: none;
+    background: var(--hover); flex: none;
   }
+  @supports (corner-shape: squircle) { #modes { corner-shape: squircle; border-radius: 17px; } #modes button { corner-shape: squircle; border-radius: 15px; } }
   #modes button {
-    position: relative; height: 28px; padding: 0 10px; border-radius: 8px; color: var(--muted);
+    position: relative; height: 28px; padding: 0 11px; border-radius: 8px; color: var(--muted);
     font-weight: 500;
   }
-  #modes button:hover { color: var(--text); background: var(--hover); }
-  #modes button.on { color: #fff; background: var(--mode); }
+  #modes button:hover:not(.on) { color: var(--text); }
+  #modes button.on { color: var(--mode-ink); background: var(--glass-strong); box-shadow: var(--lift), var(--shine); }
   #modes button.open:not(.on)::after {
-    content: ""; position: absolute; top: 4px; right: 4px; width: 5px; height: 5px;
+    content: ""; position: absolute; top: 5px; right: 4px; width: 4px; height: 4px;
     border-radius: 50%; background: currentColor; opacity: .7;
   }
   #modes svg { display: inline-block; vertical-align: -2px; margin-right: 4px; }
-  body[data-mode="everyday"] { --mode: #57606a; }
-  body[data-mode="focus"] { --mode: #8250df; }
-  body[data-mode="bank"] { --mode: #1a7f37; }
-  body[data-mode="private"] { --mode: #3d434c; }
-  #modes [data-mode="everyday"].on { background: #57606a; }
-  #modes [data-mode="focus"].on { background: #8250df; }
-  #modes [data-mode="bank"].on { background: #1a7f37; }
-  #modes [data-mode="private"].on { background: #3d434c; }
-  body[data-mode="focus"] #strip { box-shadow: inset 0 3px 0 #8250df; }
-  body[data-mode="bank"] #strip { box-shadow: inset 0 3px 0 #1a7f37; }
-  body[data-mode="bank"] { --strip: #dcefe0; --tab-hover: #e8f5eb; }
-  body[data-mode="private"] {
-    --strip: #24272c; --tab-hover: #2e3238; --tab-active: #383c43; --bar: #383c43;
-    --field: #2a2d32; --field-focus: #202226; --text: #e6e7ea; --muted: #a2a6ad;
-    --line: #4a4e56; --hover: rgba(255,255,255,.08); --press: rgba(255,255,255,.14);
-  }
+  body[data-mode="focus"] { --chrome: #f2eff8; --mode-ink: #8e44c9; --accent: #8e44c9; --ring: rgba(142, 68, 201, .25); }
+  body[data-mode="bank"] { --chrome: #ecf5ee; --mode-ink: #1f8a3b; --accent: #1f8a3b; --ring: rgba(31, 138, 59, .25); }
   @media (prefers-color-scheme: dark) {
-    body[data-mode="bank"] { --strip: #18261c; --tab-hover: #1f3024; }
+    body[data-mode="focus"] { --chrome: #26222d; --mode-ink: #c38cf0; --accent: #c38cf0; }
+    body[data-mode="bank"] { --chrome: #1c2620; --mode-ink: #5fd37b; --accent: #5fd37b; }
+  }
+  body[data-mode="private"] {
+    color-scheme: dark;
+    --chrome: #1b1c22; --chrome-edge: rgba(0, 0, 0, .6);
+    --glass: rgba(255, 255, 255, .07); --glass-strong: rgba(255, 255, 255, .14);
+    --edge: rgba(255, 255, 255, .09); --text: #f5f5f7; --muted: #9b9ba3;
+    --hover: rgba(255, 255, 255, .07); --press: rgba(255, 255, 255, .12);
+    --accent: #8f8cff; --ring: rgba(143, 140, 255, .3); --mode-ink: #b3b1ff;
+    --lift: 0 .5px 1px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .3);
+    --shine: inset 0 .5px 0 rgba(255, 255, 255, .1);
   }
   .pill {
     height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 12px;
-    margin: 0 2px; border-radius: 14px; border: 1px solid var(--line);
+    margin: 0 2px; border-radius: 14px; background: var(--glass); border: .5px solid var(--edge);
     /* A notice gives way before the address does. */
     flex: 0 1 auto; min-width: 110px; max-width: 40%; white-space: nowrap;
   }
   .pill[hidden] { display: none; }
   .pill span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .pill button {
-    height: 22px; padding: 0 9px; border-radius: 11px; font-weight: 500; color: var(--accent);
+    height: 22px; padding: 0 9px; border-radius: 11px; font-weight: 600; color: var(--accent);
     flex: none;
   }
   .pill button:hover { background: var(--hover); }
   .pill button.x { width: 22px; padding: 0; display: grid; place-items: center; color: var(--muted); }
-  #notice { border-color: #d4a72c; background: rgba(212, 167, 44, .12); }
+  #notice { border-color: rgba(212, 150, 20, .5); background: rgba(255, 184, 0, .12); }
   #focus { color: var(--muted); }
-  /* Focus mode: same-site tabs share a colour along their top edge. */
+  /* Focus mode: same-site tabs share a colour along their bottom edge. */
   .tab[data-group]::before {
-    content: ""; position: absolute; left: 10px; right: 10px; top: 0; height: 3px;
-    border-radius: 0 0 3px 3px; background: var(--group);
+    content: ""; position: absolute; left: 14px; right: 14px; bottom: 2px; height: 2.5px;
+    border-radius: 2px; background: var(--group);
   }
-  .tab[data-group="0"] { --group: #0969da; }
-  .tab[data-group="1"] { --group: #bf3989; }
-  .tab[data-group="2"] { --group: #1a7f37; }
-  .tab[data-group="3"] { --group: #bc4c00; }
-  .tab[data-group="4"] { --group: #8250df; }
-  .tab[data-group="5"] { --group: #9a6700; }
+  .tab[data-group="0"] { --group: #0a84ff; }
+  .tab[data-group="1"] { --group: #ff375f; }
+  .tab[data-group="2"] { --group: #30d158; }
+  .tab[data-group="3"] { --group: #ff9f0a; }
+  .tab[data-group="4"] { --group: #bf5af2; }
+  .tab[data-group="5"] { --group: #ffd60a; }
+
+  /* Suggestions under the address bar */
+  #suggest { padding: 6px 0 10px; border-bottom: .5px solid var(--chrome-edge); }
+  #suggest[hidden] { display: none; }
+  .row {
+    height: 36px; display: flex; align-items: center; gap: 11px; padding: 0 12px;
+    border-radius: 9px; white-space: nowrap; overflow: hidden; color: var(--text);
+  }
+  @supports (corner-shape: squircle) { .row { corner-shape: squircle; border-radius: 15px; } }
+  .row:hover { background: var(--hover); }
+  .row.sel { background: var(--accent); color: #fff; }
+  .row.sel .detail, .row.sel svg { color: rgba(255, 255, 255, .85); }
+  .row svg { flex: none; color: var(--muted); }
+  .row .text { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+  .row .text b { font-weight: 600; }
+  .row .detail { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; flex: 0 10 auto; min-width: 0; }
 </style>
 </head>
 <body data-mode="everyday">
@@ -263,6 +294,7 @@
       <button data-mode="private" title="Private: nothing kept after you close it (Ctrl+Shift+N)">Private</button>
     </div>
   </div>
+  <div id="suggest" hidden><div id="rows" role="listbox"></div></div>
 <script>
 "use strict";
 (() => {
@@ -426,8 +458,95 @@
     }
   }
 
+  // Suggestions as you type. `typed` is what was typed, without the part filled in after it.
+  const rowsEl = $("rows"), suggestEl = $("suggest");
+  let typed = "", rows = [], sel = -1, deleting = false, sentHeight = 0;
+  const icons = {
+    search: '<svg width="16" height="16" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg>',
+    go: '<svg width="16" height="16" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.2 2.2 12.8 0 15M10 2.5c-2.2 2.2-2.2 12.8 0 15"/></svg>',
+    history: '<svg width="16" height="16" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/></svg>',
+    bookmark: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>',
+  };
+  function sendHeight() {
+    const height = suggestEl.hidden ? 0 : Math.ceil(suggestEl.getBoundingClientRect().height);
+    if (height !== sentHeight) {
+      sentHeight = height;
+      send({ cmd: "suggest_height", height });
+    }
+  }
+  function renderSuggest() {
+    rowsEl.textContent = "";
+    suggestEl.hidden = !editing || rows.length === 0;
+    if (!suggestEl.hidden) {
+      const field = $("field");
+      rowsEl.style.marginLeft = (field.offsetLeft - 4) + "px";
+      rowsEl.style.width = (field.offsetWidth + 8) + "px";
+      const lower = typed.trim().toLowerCase();
+      rows.forEach((row, index) => {
+        const el = document.createElement("div");
+        el.className = "row" + (index === sel ? " sel" : "");
+        el.setAttribute("role", "option");
+        el.innerHTML = icons[row.kind] || icons.search;
+        const text = document.createElement("span");
+        text.className = "text";
+        // Searches show what was typed plain and the rest bold, as search engines do.
+        if (row.kind === "search" && index > 0 && row.title.toLowerCase().startsWith(lower)) {
+          const rest = document.createElement("b");
+          rest.textContent = row.title.slice(lower.length);
+          text.append(row.title.slice(0, lower.length), rest);
+        } else {
+          text.textContent = row.title;
+        }
+        el.append(text);
+        if (row.detail) {
+          const detail = document.createElement("span");
+          detail.className = "detail";
+          detail.textContent = "\u2014 " + row.detail;
+          el.append(detail);
+        }
+        el.addEventListener("mousedown", (e) => e.preventDefault());
+        el.addEventListener("click", () => go(row.text));
+        rowsEl.append(el);
+      });
+    }
+    sendHeight();
+  }
+  function closeSuggest() {
+    rows = [];
+    sel = -1;
+    renderSuggest();
+  }
+  function go(text) {
+    if (!text.trim()) return;
+    send({ cmd: "navigate", text });
+    editing = false;
+    closeSuggest();
+    address.blur();
+  }
+  address.addEventListener("input", (e) => {
+    deleting = !!(e.inputType && e.inputType.startsWith("delete"));
+    typed = address.value;
+    sel = -1;
+    if (typed.trim()) send({ cmd: "suggest", text: typed });
+    else closeSuggest();
+  });
+  window.addEventListener("resize", () => { if (!suggestEl.hidden) renderSuggest(); });
+
   window.ui = {
     update(next) { state = next; render(); },
+    suggestions(found) {
+      if (!editing || !found || found.query !== typed) return;
+      // Fill in the rest of a site's address after the caret, selected, so typing on
+      // replaces it. Not while deleting, or it would put back what was just deleted.
+      const atEnd = address.selectionStart === address.value.length;
+      if (found.inline && !deleting && atEnd && address.value === typed) {
+        address.value = typed + found.inline;
+        address.setSelectionRange(typed.length, address.value.length);
+      }
+      rows = found.items || [];
+      if (sel >= rows.length) sel = -1;
+      renderSuggest();
+    },
     focusAddress(empty) {
       if (empty) {
         address.value = "";
@@ -449,19 +568,30 @@
   });
   address.addEventListener("focus", () => {
     editing = true;
+    typed = address.value;
     address.select();
     if (state) render();
   });
   address.addEventListener("blur", () => {
     editing = false;
+    closeSuggest();
     if (state) { address.value = state.address; render(); }
   });
   address.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && address.value.trim()) {
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && rows.length) {
       e.preventDefault();
-      send({ cmd: "navigate", text: address.value });
-      editing = false;
-      address.blur();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      sel = sel + step < -1 ? rows.length - 1 : (sel + step >= rows.length ? -1 : sel + step);
+      address.value = sel < 0 ? typed : rows[sel].text;
+      renderSuggest();
+    } else if (e.key === "Enter" && address.value.trim()) {
+      e.preventDefault();
+      go(sel >= 0 ? rows[sel].text : address.value);
+    } else if (e.key === "Escape" && !suggestEl.hidden) {
+      // First Escape closes the list and takes back what was filled in.
+      e.preventDefault();
+      address.value = typed;
+      closeSuggest();
     } else if (e.key === "Escape") {
       e.preventDefault();
       editing = false;
