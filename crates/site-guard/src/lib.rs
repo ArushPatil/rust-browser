@@ -6,6 +6,11 @@
 
 use url::Url;
 
+mod lookalike;
+pub use lookalike::{
+    Imitation, Lookalike, PROTECTED_SITES, find_lookalike, is_protected, registrable_domain,
+};
+
 /// Banks and payment sites Bank mode opens unless a policy says otherwise. A line covers
 /// its subdomains too. `bank.in` is the Reserve Bank of India's domain that only banks
 /// can register, so every Indian bank's own `.bank.in` address is allowed.
@@ -150,6 +155,31 @@ fn normalize(entry: &str) -> Option<String> {
     (!entry.is_empty()).then(|| entry.to_ascii_lowercase())
 }
 
+/// Whether an address goes to the machine itself or the local network (a router, an
+/// intranet name with no dots), where plain http is normal.
+pub fn is_local(host: &str) -> bool {
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+            std::net::IpAddr::V6(ip) => ip.is_loopback(),
+        };
+    }
+    !host.contains('.') || host.ends_with(".local") || host.ends_with(".localhost")
+}
+
+/// The same address over https.
+pub fn upgrade_to_https(url: &str) -> Option<String> {
+    let mut url = Url::parse(url).ok()?;
+    if url.scheme() != "http" {
+        return None;
+    }
+    url.set_scheme("https").ok()?;
+    if url.port() == Some(80) {
+        url.set_port(None).ok()?;
+    }
+    Some(url.to_string())
+}
+
 /// Addresses with no web host that any mode may open: the blank page a new tab starts on.
 pub fn is_blank(url: &str) -> bool {
     url == "about:blank" || url.starts_with("about:blank#")
@@ -184,6 +214,20 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert!(list.contains("a.example.com"));
         assert!(list.contains("foo.in"));
+    }
+
+    #[test]
+    fn local_addresses_and_upgrades() {
+        assert!(is_local("localhost"));
+        assert!(is_local("192.168.1.1"));
+        assert!(is_local("router"));
+        assert!(!is_local("example.com"));
+        assert!(!is_local("8.8.8.8"));
+        assert_eq!(
+            upgrade_to_https("http://www.kotak.com:80/x?y=1").as_deref(),
+            Some("https://www.kotak.com/x?y=1")
+        );
+        assert_eq!(upgrade_to_https("https://a.com/"), None);
     }
 
     #[test]

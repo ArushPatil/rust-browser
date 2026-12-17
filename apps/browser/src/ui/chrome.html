@@ -211,7 +211,7 @@
     <button id="zoom" title="Reset zoom (Ctrl+0)" hidden>100%</button>
     <div class="pill" id="notice" hidden>
       <span id="notice-text"></span>
-      <button id="notice-open">Open in Everyday</button>
+      <button id="notice-open"></button>
       <button class="x" id="notice-close" title="Dismiss">
         <svg width="10" height="10" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg>
       </button>
@@ -354,7 +354,9 @@
     if (notice) {
       $("notice-text").textContent = notice.text;
       $("notice-text").title = notice.text;
-      $("notice-open").hidden = !notice.url;
+      const open = $("notice-open");
+      open.hidden = !(notice.url && notice.action);
+      open.textContent = notice.action === "open_anyway" ? "Open anyway" : "Open in Everyday";
     }
     const focus = $("focus");
     focus.hidden = state.mode !== "focus";
@@ -419,7 +421,8 @@
     button.addEventListener("click", () => send({ cmd: "switch_mode", mode: button.dataset.mode }));
   }
   $("notice-open").addEventListener("click", () => {
-    if (state && state.notice && state.notice.url) send({ cmd: "open_in_everyday", url: state.notice.url });
+    const notice = state && state.notice;
+    if (notice && notice.url && notice.action) send({ cmd: notice.action, url: notice.url });
   });
   $("notice-close").addEventListener("click", () => send({ cmd: "dismiss_notice" }));
   $("focus-button").addEventListener("click", (e) => send({ cmd: e.currentTarget.dataset.cmd }));

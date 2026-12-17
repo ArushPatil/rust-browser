@@ -1,14 +1,14 @@
 # NEXT
 
-Last updated: 2026-12-17 (UTC), round 5 stage 1 on branch `browser-ui`: four browsing
-modes (Everyday, Focus, Bank, Private). Round 4 removed Servo; the browser runs only on
+Last updated: 2026-12-17 (UTC), round 5 stages 1 and 2 on branch `browser-ui`: four
+browsing modes (Everyday, Focus, Bank, Private) and a traffic check in Rust. Round 4 removed Servo; the browser runs only on
 the system webview (Edge's WebView2 on Windows, WebKit on macOS).
 
 ## Round 5 plan (agreed 2026-12-17)
 
 1. Mode switch with four modes, Bank sealed. **Done (stage 1, below).**
 2. Rust traffic check: lookalike and punycode domains, block downgrades to http, Bank's
-   allowed list everywhere a Bank page can go.
+   allowed list. **Done (stage 2, below).**
 3. Bank mode on Windows: hidden from screen capture (SetWindowDisplayAffinity) and
    unlocked with Windows Hello.
 4. Signed local activity log in Bank mode; one policy file for every mode's rules.
@@ -50,6 +50,31 @@ Everyday tab closes the window.
 - macOS: modes work, but Bank and Private use WebKit's non-persistent data store instead
   of a separate folder, the clipboard isn't cleared yet, and the site check there may also
   see frames.
+
+## Stage 2: traffic check
+
+Every page address in every mode goes through `Rules::check` (apps/browser/src/modes.rs)
+before WebView2 loads it; the rules live in `crates/site-guard` (pure Rust, tested).
+
+- **Lookalike sites** (`site_guard::find_lookalike`): names that mix alphabets in one
+  label (Latin with Cyrillic, Greek or Armenian), names that read as a protected site once
+  lookalike letters, accents, digits and `rn`/`vv` are mapped (`аррӏе.com`, `paypa1.com`,
+  `rnicrosoft.com`), one-letter typos of protected names 6 letters or longer
+  (`hdfcbnak.com`), a protected brand with a bait word (`kotak-netbanking.com`), and a
+  protected domain at the front of another site (`kotak.com.verify-now.in`). Protected
+  sites are `BANK_SITES` plus `PROTECTED_SITES` (Google, Microsoft, Apple, Amazon,
+  Flipkart, Meta, GitHub, Zerodha, Groww, UIDAI and others). Short names skip the typo
+  check because they have real neighbours (kotak and kodak). The page is stopped with a
+  notice; outside Bank mode "Open anyway" lets that host through for the rest of the run.
+- **https downgrades**: a host seen over https this run and then asked for over plain
+  http is stopped (local addresses like a router are left alone), with "Open anyway". A
+  bank or protected site asked for over http is quietly loaded over https instead. Bank
+  mode opens nothing over plain http. Server redirects go through the same check.
+- **Bank's list**: checked after the two above, so a lookalike is named as one even in
+  Bank mode, and Bank never offers "Open anyway" or "Open in Everyday" for a lookalike.
+- Only page loads (top-level navigations) are checked. Frames inside a page (3-D Secure,
+  payment widgets) and the page's own requests aren't, so card payments keep working;
+  the ad blocker still filters requests.
 
 ### Edge diagnostic data
 
@@ -118,7 +143,10 @@ they are in git history (commit 71aedab and earlier) if ever needed.
   the whole workspace. CI builds and tests on real Windows and macOS.
 - Not run yet on a real Windows desktop. Nothing in this round has been seen on screen.
 
-## What to test on Windows (round 5 stage 1 first)
+## What to test on Windows (round 5 stages 1 and 2 first)
+
+0. Traffic check: open `hdfcbnak.com` and `kotak-netbanking.com` (stopped, "Open anyway"
+   works), `http://www.kotak.com` (loads as https), and in Bank mode `http://` anything.
 
 1. The mode switch: Focus, Bank, Private each open with their own new tab page; the
    Everyday tabs are still there when you switch back.

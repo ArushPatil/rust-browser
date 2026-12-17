@@ -24,7 +24,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
-use crate::modes::{self, ClipboardGuard, Mode, Rules};
+use crate::modes::{self, Block, ClipboardGuard, Mode, Rules};
 use crate::tabs::{Tabs, zoom_step};
 use crate::{address, ui};
 
@@ -210,9 +210,20 @@ impl Space {
         }
     }
 
+    /// Loads the https address in place of a plain http one the traffic check stopped.
+    fn upgrade(&mut self, tab: engine_api::TabId, url: &str) {
+        let Some(secure) = Rules::upgrade(url).and_then(|url| Url::parse(&url).ok()) else {
+            return;
+        };
+        log::info!("loading {secure} in place of {url}");
+        if let Err(error) = self.system.navigate(tab, &secure) {
+            log::warn!("loading {secure}: {error}");
+        }
+    }
+
     /// Lets a hidden space's engine work, and keeps its tab list in step with tabs its
     /// pages opened or closed meanwhile.
-    fn pump_parked(&mut self) {
+    fn pump_parked(&mut self, rules: &Rules) {
         self.system.pump();
         for event in self.system.take_events() {
             match event {
@@ -223,6 +234,11 @@ impl Space {
                     if let Some(id) = self.tabs.find(engine_tab) {
                         self.tabs.remove(id);
                     }
+                }
+                EngineEvent::NavigationBlocked { tab, url, .. }
+                    if rules.take_block(&url) == Some(Block::Upgrade) =>
+                {
+                    self.upgrade(tab, &url);
                 }
                 _ => {}
             }
@@ -311,7 +327,7 @@ impl Running {
 
     fn pump(&mut self) {
         for space in &mut self.parked {
-            space.pump_parked();
+            space.pump_parked(&self.rules);
         }
         self.space.system.pump();
         for event in self.space.system.take_events() {
@@ -338,11 +354,26 @@ impl Running {
                     .borrow_mut()
                     .push_back(ui::Command::for_shortcut(shortcut)),
                 EngineEvent::Fullscreen(on) => self.set_fullscreen(on),
-                EngineEvent::NavigationBlocked { url, reason, .. } => {
-                    let url = (self.space.mode != Mode::Everyday
-                        && (url.starts_with("https://") || url.starts_with("http://")))
-                    .then_some(url);
-                    self.notice = Some(ui::Notice { text: reason, url });
+                EngineEvent::NavigationBlocked { tab, url, reason } => {
+                    let action = match self.rules.take_block(&url) {
+                        Some(Block::Upgrade) => {
+                            self.space.upgrade(tab, &url);
+                            continue;
+                        }
+                        Some(Block::Risky) if self.space.mode != Mode::Bank => {
+                            Some(ui::NoticeAction::OpenAnyway)
+                        }
+                        Some(Block::NotHere) if self.space.mode != Mode::Everyday => {
+                            Some(ui::NoticeAction::OpenInEveryday)
+                        }
+                        _ => None,
+                    };
+                    let web = url.starts_with("https://") || url.starts_with("http://");
+                    self.notice = Some(ui::Notice {
+                        text: reason,
+                        url: web.then_some(url),
+                        action: action.filter(|_| web),
+                    });
                 }
             }
         }
@@ -501,6 +532,7 @@ impl Running {
                     self.notice = Some(ui::Notice {
                         text: format!("{} mode couldn't open: {error}", mode.label()),
                         url: None,
+                        action: None,
                     });
                     return;
                 }
@@ -613,6 +645,25 @@ impl Running {
                     self.switch_mode(Mode::Everyday);
                     if self.space.mode == Mode::Everyday {
                         self.open_new_tab(Some(url));
+                    }
+                }
+            }
+            C::OpenAnyway { url } => {
+                let url = Url::parse(&url)
+                    .ok()
+                    .filter(|url| matches!(url.scheme(), "http" | "https"));
+                if let Some(url) = url
+                    && self.space.mode != Mode::Bank
+                {
+                    self.rules.allow(url.as_str());
+                    self.notice = None;
+                    match active {
+                        Some(tab) if !tab.asleep => {
+                            if let Err(error) = self.space.system.navigate(tab.engine_tab, &url) {
+                                log::error!("loading {url}: {error}");
+                            }
+                        }
+                        _ => self.open_new_tab(Some(url)),
                     }
                 }
             }

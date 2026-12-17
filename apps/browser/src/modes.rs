@@ -9,7 +9,8 @@
 //!   copy, and the folder deleted when Bank mode closes.
 //! - **Private**: a fresh sealed browser each time, nothing kept on disk, deleted on close.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -18,7 +19,10 @@ use std::time::{Duration, Instant};
 
 use engine_system::{Profile, default_suspend_after};
 use serde::{Deserialize, Serialize};
-use site_guard::{BANK_SITES, DISTRACTING_SITES, SiteList, host_of, is_blank};
+use site_guard::{
+    BANK_SITES, DISTRACTING_SITES, SiteList, find_lookalike, host_of, is_blank, is_local,
+    is_protected, upgrade_to_https,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,6 +73,18 @@ pub fn default_sleep_after() -> Option<Duration> {
     (minutes > 0.0).then(|| Duration::from_secs_f64(minutes * 60.0))
 }
 
+/// Why a page was stopped, which decides what the notice offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Block {
+    /// Not on Bank mode's list, or blocked during Focus: offer Everyday.
+    NotHere,
+    /// Looks like a trusted site, or dropped from https to http: offer to open it anyway
+    /// (outside Bank mode).
+    Risky,
+    /// A trusted site asked for over plain http: the browser loads the https address.
+    Upgrade,
+}
+
 /// The site lists and the Focus timer, shared by every mode's address check.
 pub struct Rules {
     /// Sites Bank mode opens: [`BANK_SITES`] plus `RUST_BROWSER_BANK_SITES`.
@@ -77,6 +93,12 @@ pub struct Rules {
     pub distracting: SiteList,
     focus_until: Cell<Option<Instant>>,
     focus_length: Duration,
+    /// Hosts seen over https this run; plain http to them later is a downgrade.
+    secure_hosts: RefCell<HashSet<String>>,
+    /// Hosts the user chose to open despite a warning.
+    allowed: RefCell<HashSet<String>>,
+    /// What each stopped address was stopped for, until the browser reads it.
+    blocks: RefCell<HashMap<String, Block>>,
 }
 
 impl Rules {
@@ -86,7 +108,93 @@ impl Rules {
             distracting: SiteList::with_env(DISTRACTING_SITES, "RUST_BROWSER_FOCUS_BLOCK"),
             focus_until: Cell::new(None),
             focus_length: focus_length(),
+            secure_hosts: RefCell::default(),
+            allowed: RefCell::default(),
+            blocks: RefCell::default(),
         })
+    }
+
+    /// What a stopped address was stopped for (once; the record is removed).
+    pub fn take_block(&self, url: &str) -> Option<Block> {
+        self.blocks.borrow_mut().remove(url)
+    }
+
+    /// Lets the user open a site a warning stopped, for the rest of this run.
+    pub fn allow(&self, url: &str) {
+        if let Some(host) = host_of(url) {
+            log::info!("opening {host} despite the warning, as asked");
+            self.allowed.borrow_mut().insert(host);
+        }
+    }
+
+    /// The traffic check every mode runs before a page loads: lookalike sites, https
+    /// downgrades, then the mode's own list. Returns why the page is stopped, or `None`.
+    pub fn check(&self, mode: Mode, url: &str) -> Option<String> {
+        let verdict = self.verdict(mode, url);
+        match &verdict {
+            Some((block, reason)) => {
+                log::info!("{} mode stopped {url}: {reason}", mode.label());
+                self.blocks.borrow_mut().insert(url.to_owned(), *block);
+            }
+            None => {
+                if url.starts_with("https://")
+                    && let Some(host) = host_of(url)
+                {
+                    self.secure_hosts.borrow_mut().insert(host);
+                }
+            }
+        }
+        verdict.map(|(_, reason)| reason)
+    }
+
+    fn verdict(&self, mode: Mode, url: &str) -> Option<(Block, String)> {
+        if is_blank(url) || crate::ui::is_new_tab(url) {
+            return None;
+        }
+        let Some(host) = host_of(url) else {
+            return (mode == Mode::Bank).then(|| {
+                (
+                    Block::NotHere,
+                    "Bank mode only opens bank and payment sites".to_owned(),
+                )
+            });
+        };
+        let allowed = mode != Mode::Bank && self.allowed.borrow().contains(&host);
+        if url.starts_with("http://") {
+            if is_protected(&host) || (mode == Mode::Bank && self.bank_sites.contains(&host)) {
+                return Some((
+                    Block::Upgrade,
+                    format!("{host} asked for without https; loading the secure address"),
+                ));
+            }
+            if mode == Mode::Bank {
+                return Some((
+                    Block::NotHere,
+                    "Bank mode only opens secure (https) pages".to_owned(),
+                ));
+            }
+            if !allowed && !is_local(&host) && self.secure_hosts.borrow().contains(&host) {
+                return Some((
+                    Block::Risky,
+                    format!(
+                        "{host} switched from a secure connection to an insecure one, which can mean someone is listening in"
+                    ),
+                ));
+            }
+        }
+        if !allowed && let Some(lookalike) = find_lookalike(&host) {
+            return Some((Block::Risky, lookalike.describe(&host)));
+        }
+        match mode {
+            Mode::Bank => self.bank_check(url).map(|reason| (Block::NotHere, reason)),
+            Mode::Focus => self.focus_check(url).map(|reason| (Block::NotHere, reason)),
+            Mode::Everyday | Mode::Private => None,
+        }
+    }
+
+    /// The https address to load in place of a stopped plain http one.
+    pub fn upgrade(url: &str) -> Option<String> {
+        upgrade_to_https(url)
     }
 
     /// Starts a Focus session unless one is running.
@@ -162,6 +270,10 @@ fn sealed_root() -> PathBuf {
 }
 
 pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
+    let check: engine_api::NavigationCheck = {
+        let rules = rules.clone();
+        Rc::new(move |url: &str| rules.check(mode, url))
+    };
     let sealed_dir = mode
         .sealed()
         .then(|| sealed_root().join(format!("{}-{}", mode.label(), std::process::id())));
@@ -171,27 +283,24 @@ pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
                 autofill: true,
                 smartscreen: true,
                 suspend_after: default_suspend_after(),
+                navigation_check: Some(check),
                 ..Profile::default()
             },
             sleep_after: default_sleep_after(),
             wipe: None,
         },
-        Mode::Focus => {
-            let rules = rules.clone();
-            Setup {
-                profile: Profile {
-                    autofill: true,
-                    smartscreen: true,
-                    suspend_after: Some(Duration::from_secs(30)),
-                    navigation_check: Some(Rc::new(move |url: &str| rules.focus_check(url))),
-                    ..Profile::default()
-                },
-                sleep_after: Some(Duration::from_secs(10 * 60)),
-                wipe: None,
-            }
-        }
+        Mode::Focus => Setup {
+            profile: Profile {
+                autofill: true,
+                smartscreen: true,
+                suspend_after: Some(Duration::from_secs(30)),
+                navigation_check: Some(check),
+                ..Profile::default()
+            },
+            sleep_after: Some(Duration::from_secs(10 * 60)),
+            wipe: None,
+        },
         Mode::Bank => {
-            let rules = rules.clone();
             Setup {
                 profile: Profile {
                     data_dir: sealed_dir.clone(),
@@ -202,7 +311,7 @@ pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
                     smartscreen: false,
                     quiet_network: true,
                     suspend_after: None,
-                    navigation_check: Some(Rc::new(move |url: &str| rules.bank_check(url))),
+                    navigation_check: Some(check),
                 },
                 sleep_after: None,
                 wipe: sealed_dir.map(Wipe),
@@ -216,7 +325,7 @@ pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
                 smartscreen: true,
                 quiet_network: true,
                 suspend_after: default_suspend_after(),
-                navigation_check: None,
+                navigation_check: Some(check),
             },
             sleep_after: default_sleep_after(),
             wipe: sealed_dir.map(Wipe),
@@ -364,7 +473,44 @@ mod tests {
             distracting: SiteList::new(DISTRACTING_SITES),
             focus_until: Cell::new(None),
             focus_length: Duration::from_secs(60),
+            secure_hosts: RefCell::default(),
+            allowed: RefCell::default(),
+            blocks: RefCell::default(),
         }
+    }
+
+    #[test]
+    fn the_traffic_check_stops_lookalikes_and_downgrades() {
+        let rules = rules();
+        let fake = "https://hdfcbnak.com/login";
+        assert!(rules.check(Mode::Everyday, fake).is_some());
+        assert_eq!(rules.take_block(fake), Some(Block::Risky));
+        rules.allow(fake);
+        assert_eq!(rules.check(Mode::Everyday, fake), None);
+        // Bank mode ignores "open anyway": the list still applies.
+        assert!(rules.check(Mode::Bank, fake).is_some());
+
+        assert_eq!(rules.check(Mode::Everyday, "https://example.org/"), None);
+        assert!(rules.check(Mode::Everyday, "http://example.org/").is_some());
+        assert_eq!(rules.take_block("http://example.org/"), Some(Block::Risky));
+        assert_eq!(rules.check(Mode::Everyday, "http://example.net/"), None);
+        assert_eq!(rules.check(Mode::Everyday, "http://192.168.1.1/"), None);
+
+        assert!(
+            rules
+                .check(Mode::Everyday, "http://www.kotak.com/")
+                .is_some()
+        );
+        assert_eq!(
+            rules.take_block("http://www.kotak.com/"),
+            Some(Block::Upgrade)
+        );
+        assert!(rules.check(Mode::Bank, "http://example.net/").is_some());
+        assert_eq!(
+            rules.take_block("http://example.net/"),
+            Some(Block::NotHere)
+        );
+        assert_eq!(rules.check(Mode::Bank, "https://www.kotak.com/"), None);
     }
 
     #[test]

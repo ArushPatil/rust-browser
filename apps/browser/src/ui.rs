@@ -52,6 +52,10 @@ pub enum Command {
     OpenInEveryday {
         url: String,
     },
+    /// Open an address the traffic check warned about, in the tab that tried it.
+    OpenAnyway {
+        url: String,
+    },
     /// Hide the notice under the toolbar.
     DismissNotice,
     /// Stop blocking distracting sites in Focus before the time is up.
@@ -112,12 +116,21 @@ pub struct TabView {
     pub group: Option<u8>,
 }
 
-/// A message under the toolbar, such as a site a mode wouldn't open.
+/// A message in the toolbar, such as a site a mode wouldn't open.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Notice {
     pub text: String,
-    /// The address that was stopped, offered for opening in Everyday.
+    /// The address that was stopped.
     pub url: Option<String>,
+    /// What the notice's button does with `url`, if it has one.
+    pub action: Option<NoticeAction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeAction {
+    OpenInEveryday,
+    OpenAnyway,
 }
 
 /// Everything the interface shows. Sent whole whenever any of it changes.
@@ -293,6 +306,12 @@ mod tests {
         assert_eq!(
             Command::parse(r#"{"cmd":"focus_address"}"#),
             Some(Command::FocusAddress)
+        );
+        assert_eq!(
+            Command::parse(r#"{"cmd":"open_anyway","url":"https://a.com/"}"#),
+            Some(Command::OpenAnyway {
+                url: "https://a.com/".into()
+            })
         );
         assert_eq!(
             Command::parse(r#"{"cmd":"switch_mode","mode":"focus"}"#),

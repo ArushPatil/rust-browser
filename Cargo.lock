@@ -2701,6 +2701,7 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 name = "site-guard"
 version = "0.1.0"
 dependencies = [
+ "idna",
  "url",
 ]
 
