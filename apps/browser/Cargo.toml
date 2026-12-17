@@ -23,5 +23,8 @@ sha2.workspace = true
 url.workspace = true
 winit.workspace = true
 
+[build-dependencies]
+embed-resource = "3"
+
 [lints]
 workspace = true

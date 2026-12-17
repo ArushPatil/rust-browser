@@ -107,6 +107,7 @@ pub struct SelfTest {
     baseline: u64,
     online: bool,
     sealed_folder: Option<PathBuf>,
+    reported: bool,
 }
 
 impl SelfTest {
@@ -129,6 +130,7 @@ impl SelfTest {
             baseline: 0,
             online: true,
             sealed_folder: None,
+            reported: false,
         })
     }
 
@@ -175,7 +177,11 @@ impl SelfTest {
             ("the browser is still healthy at the end", Self::finish),
         ];
         let Some((name, run)) = steps.get(self.step) else {
-            self.write_report();
+            // Write the report once: the event loop can ask again before it stops.
+            if !self.reported {
+                self.reported = true;
+                self.write_report();
+            }
             return true;
         };
         let progress = run(self, r);
@@ -1054,7 +1060,7 @@ localStorage.setItem('probe', '1');
 document.title = 'remembered';
 </script>"
             .to_owned(),
-        "/recall" => "<!doctype html><title>recalling</title><script>
+        "/recall" => "<!doctype html><title>loading</title><script>
 document.title = 'recall cookie=' + document.cookie + ' storage=' + (localStorage.getItem('probe') || 'none');
 </script>"
             .to_owned(),

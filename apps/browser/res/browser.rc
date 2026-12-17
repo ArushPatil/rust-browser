@@ -1,0 +1,29 @@
+#include <winver.h>
+
+1 ICON "icon.ico"
+1 24 "browser.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     VERSION_COMMA
+PRODUCTVERSION  VERSION_COMMA
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName",      "Rust Browser"
+      VALUE "FileDescription",  "Rust Browser"
+      VALUE "FileVersion",      VERSION_TEXT
+      VALUE "InternalName",     "RustBrowser"
+      VALUE "OriginalFilename", "RustBrowser.exe"
+      VALUE "ProductName",      "Rust Browser"
+      VALUE "ProductVersion",   VERSION_TEXT
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

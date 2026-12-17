@@ -83,8 +83,24 @@ jobs:
           }
           $p.WaitForExit()
           Copy-Item shots\selftest-report.* . -ErrorAction SilentlyContinue
+          # Print small copies of the pictures, so they can be read from the log.
+          $jpeg = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+          $quality = New-Object System.Drawing.Imaging.EncoderParameters 1
+          $quality.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 70L
+          foreach ($shot in Get-ChildItem shots -Filter '*.png') {
+            $image = [System.Drawing.Image]::FromFile($shot.FullName)
+            $width = [Math]::Min(1280, $image.Width)
+            $height = [int]($image.Height * $width / $image.Width)
+            $small = New-Object System.Drawing.Bitmap $image, $width, $height
+            $stream = New-Object System.IO.MemoryStream
+            $small.Save($stream, $jpeg, $quality)
+            Write-Output "SHOT-BEGIN $($shot.BaseName)"
+            [Convert]::ToBase64String($stream.ToArray()) -split '(.{4000})' | Where-Object { $_ } | ForEach-Object { Write-Output "SHOT $_" }
+            Write-Output "SHOT-END"
+            $small.Dispose(); $image.Dispose(); $stream.Dispose()
+          }
           if (Test-Path selftest-report.json) { Get-Content selftest-report.json }
-          if (Test-Path selftest-report.log) { Get-Content selftest-report.log -Tail 120 }
+          if (Test-Path selftest-report.log) { Select-String -Path selftest-report.log -Pattern 'self-test |ERROR|WARN' | ForEach-Object { $_.Line } }
           if ($p.ExitCode -ne 0) { Write-Error "self-test failed (exit code $($p.ExitCode))"; exit 1 }
 
       - name: Upload the self-test report
