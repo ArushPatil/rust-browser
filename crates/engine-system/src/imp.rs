@@ -389,19 +389,28 @@ impl SystemEngine {
             let Some(webview) = self.webviews.get(&tab) else {
                 continue;
             };
-            #[cfg(windows)]
-            {
-                if crate::win::playing_audio(webview) == Some(true) {
-                    continue;
-                }
-                crate::win::suspend(webview, tab);
+            if self.suspend(webview, tab) {
                 count += 1;
+                self.suspended.insert(tab);
             }
-            #[cfg(not(windows))]
-            let _ = webview;
-            self.suspended.insert(tab);
         }
         count
+    }
+
+    /// Suspends one hidden tab unless it's playing sound. Returns whether it asked.
+    #[cfg(windows)]
+    fn suspend(&self, webview: &WebView, tab: TabId) -> bool {
+        if crate::win::playing_audio(webview) == Some(true) {
+            return false;
+        }
+        crate::win::suspend(webview, tab);
+        true
+    }
+
+    /// WebKit has no suspend call; macOS already slows down hidden views by itself.
+    #[cfg(not(windows))]
+    fn suspend(&self, _webview: &WebView, _tab: TabId) -> bool {
+        false
     }
 
     /// Takes a view made for a page's new window into the tab list and shows it.
