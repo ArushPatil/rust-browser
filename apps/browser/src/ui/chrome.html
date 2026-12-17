@@ -230,7 +230,7 @@
   /* The address field: the site's name centred while nobody types, as in Safari; the
      whole address, left-aligned and selected, the moment someone clicks. */
   #field {
-    position: relative; flex: 1; min-width: 240px; height: 32px; margin: 0 8px;
+    position: relative; flex: 1; min-width: 170px; height: 32px; margin: 0 8px;
     display: flex; align-items: center; overflow: hidden;
     background: var(--field); border-radius: 10px;
     box-shadow: var(--specular), inset 0 0 0 .5px var(--hairline);
@@ -355,7 +355,10 @@
   #focus { color: var(--label-2); flex: none; max-width: none; }
   #notice span { flex: 0 1 auto; }
   /* Too narrow for its words: the notice keeps only its buttons (the page itself says why). */
-  #notice.tight { padding-left: 3px; max-width: none; }
+  /* Without its words the pill keeps its full size, so its buttons never spill onto the
+     timer; the address field gives up the room instead. */
+  #notice.tight { padding-left: 3px; max-width: none; flex: none; }
+  #notice button { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   #notice.tight #notice-text { display: none; }
   #focus-button { padding: 0 9px; }
   /* The timer opens the Focus menu: how long, or pomodoro. */
