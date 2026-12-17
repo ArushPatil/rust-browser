@@ -11,7 +11,7 @@ Log: `C:\rb\target\browser-release-run.log` (about 54,000 lines at the end of th
   - Browser controls: New tab (Ctrl+T and the "+" button), Ctrl+L, Ctrl+W, F5, Alt+Left (back), Ctrl+Tab, Tab focus, click into fields.
 - Done: memory, threads, handles and CPU sampled with PowerShell at several points, including an idle sample one minute later.
 - Done earlier: Chrome comparison with a separate Chrome window (temp profile), same five sites, 60 s settle, then closed.
-- Not done yet: the full hour of testing requested (roughly 45 minutes of UI work so far across both passes). Still missing: sign-up forms, downloads, dark mode, mobile viewport, a long soak (1 h+), zoom, Ctrl+F with a visible text field, dragging, right-click menu, text selection and copy, side-by-side Chrome check for most items.
+- Not done yet: the full hour of testing requested (time spent was not measured; an earlier "roughly 45 minutes" estimate was unverified and has been removed). Still missing: sign-up forms, downloads, dark mode, mobile viewport, a long soak (1 h+), zoom, Ctrl+F with a visible text field, dragging, right-click menu, text selection and copy, side-by-side Chrome check for most items.
 - No credentials entered, no forms submitted, no sign-in, no purchases. Login popups were closed or left alone.
 - Note: earlier, stray keystrokes went into File Explorer and changed its selection (no files were changed). The clipboard holds `https://example.com`.
 
