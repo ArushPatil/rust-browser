@@ -49,7 +49,7 @@ Memory test, `--release`, default `--settle` (10 s). Files in `spike-results/`.
 | system (WebView2) | 224.6 MiB | 1075.2 MiB | 347.0 MiB | 0.86 |
 
 - Servo kept about 260 MiB of the roughly 700 MiB the extra tabs used. WebView2 gave back about 86% of its extra memory.
-- Single runs. Servo's log only shows one page URL, so check that the servo run really opened 10 tabs before quoting it. Rerun with `--settle 30` to see whether the Servo figure falls.
+- Single runs. The JSON shows all 10 sites loaded `complete` in both runs. Rerun with `--settle 30` to see whether the Servo figure falls.
 - Sites test and side-by-side checks (F1/F2): not run yet.
 
 ## Open problems and things to watch

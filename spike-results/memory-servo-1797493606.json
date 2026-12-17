@@ -1,0 +1,156 @@
+{
+  "engine": "servo",
+  "tabs": 10,
+  "settle_seconds": 10.0,
+  "loads": [
+    {
+      "url": "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+      "outcome": "complete",
+      "load_ms": 817,
+      "title": "Rust (programming language) - Wikipedia"
+    },
+    {
+      "url": "https://www.rust-lang.org/",
+      "outcome": "complete",
+      "load_ms": 1939,
+      "title": "Rust Programming Language"
+    },
+    {
+      "url": "https://servo.org/",
+      "outcome": "complete",
+      "load_ms": 1137,
+      "title": "Servo aims to empower developers with a lightweight, high-performance alternative for embedding web technologies in applications."
+    },
+    {
+      "url": "https://developer.mozilla.org/en-US/",
+      "outcome": "complete",
+      "load_ms": 1402,
+      "title": "MDN Web Docs"
+    },
+    {
+      "url": "https://news.ycombinator.com/",
+      "outcome": "complete",
+      "load_ms": 2103,
+      "title": "Hacker News"
+    },
+    {
+      "url": "https://github.com/servo/servo",
+      "outcome": "complete",
+      "load_ms": 2900,
+      "title": "GitHub - servo/servo: Servo aims to empower developers with a lightweight, high-performance alternative for embedding web technologies in applications. · GitHub"
+    },
+    {
+      "url": "https://docs.rs/",
+      "outcome": "complete",
+      "load_ms": 955,
+      "title": "Docs.rs"
+    },
+    {
+      "url": "https://www.bbc.com/news",
+      "outcome": "complete",
+      "load_ms": 1300,
+      "title": "BBC News - Breaking news, video and the latest top stories from the U.S. and around the world"
+    },
+    {
+      "url": "https://lite.cnn.com/",
+      "outcome": "complete",
+      "load_ms": 1093,
+      "title": "Breaking News, Latest News and Videos | CNN"
+    },
+    {
+      "url": "https://example.com/",
+      "outcome": "complete",
+      "load_ms": 244,
+      "title": "Example Domain"
+    }
+  ],
+  "snapshots": [
+    {
+      "label": "baseline_no_tabs",
+      "seconds_from_start": 3.0005322,
+      "processes": [
+        {
+          "pid": 21664,
+          "parent_pid": 15652,
+          "name": "spike.exe",
+          "private_bytes": 125337600,
+          "working_set_bytes": 151883776
+        }
+      ],
+      "total_private_bytes": 125337600,
+      "total_working_set_bytes": 151883776,
+      "system_commit_bytes": 11213053952,
+      "error": null
+    },
+    {
+      "label": "one_tab",
+      "seconds_from_start": 3.9304647,
+      "processes": [
+        {
+          "pid": 21664,
+          "parent_pid": 15652,
+          "name": "spike.exe",
+          "private_bytes": 193011712,
+          "working_set_bytes": 222633984
+        }
+      ],
+      "total_private_bytes": 193011712,
+      "total_working_set_bytes": 222633984,
+      "system_commit_bytes": 11292131328,
+      "error": null
+    },
+    {
+      "label": "all_tabs",
+      "seconds_from_start": 27.02666,
+      "processes": [
+        {
+          "pid": 21664,
+          "parent_pid": 15652,
+          "name": "spike.exe",
+          "private_bytes": 923426816,
+          "working_set_bytes": 856584192
+        }
+      ],
+      "total_private_bytes": 923426816,
+      "total_working_set_bytes": 856584192,
+      "system_commit_bytes": 12074270720,
+      "error": null
+    },
+    {
+      "label": "after_close_immediate",
+      "seconds_from_start": 27.0462666,
+      "processes": [
+        {
+          "pid": 21664,
+          "parent_pid": 15652,
+          "name": "spike.exe",
+          "private_bytes": 776163328,
+          "working_set_bytes": 746381312
+        }
+      ],
+      "total_private_bytes": 776163328,
+      "total_working_set_bytes": 746381312,
+      "system_commit_bytes": 11930423296,
+      "error": null
+    },
+    {
+      "label": "after_close_settled",
+      "seconds_from_start": 37.0271871,
+      "processes": [
+        {
+          "pid": 21664,
+          "parent_pid": 15652,
+          "name": "spike.exe",
+          "private_bytes": 649875456,
+          "working_set_bytes": 640024576
+        }
+      ],
+      "total_private_bytes": 649875456,
+      "total_working_set_bytes": 640024576,
+      "system_commit_bytes": 11830366208,
+      "error": null
+    }
+  ],
+  "returned_fraction": 0.3745149278840762,
+  "os": "windows"
+}

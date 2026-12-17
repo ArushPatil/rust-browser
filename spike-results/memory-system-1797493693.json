@@ -1,0 +1,506 @@
+{
+  "engine": "system",
+  "tabs": 10,
+  "settle_seconds": 10.0,
+  "loads": [
+    {
+      "url": "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+      "outcome": "complete",
+      "load_ms": 3324,
+      "title": "Rust (programming language) - Wikipedia"
+    },
+    {
+      "url": "https://www.rust-lang.org/",
+      "outcome": "complete",
+      "load_ms": 883,
+      "title": "Rust Programming Language"
+    },
+    {
+      "url": "https://servo.org/",
+      "outcome": "complete",
+      "load_ms": 716,
+      "title": "Servo aims to empower developers with a lightweight, high-performance alternative for embedding web technologies in applications."
+    },
+    {
+      "url": "https://developer.mozilla.org/en-US/",
+      "outcome": "complete",
+      "load_ms": 720,
+      "title": "MDN Web Docs"
+    },
+    {
+      "url": "https://news.ycombinator.com/",
+      "outcome": "complete",
+      "load_ms": 1374,
+      "title": "Hacker News"
+    },
+    {
+      "url": "https://github.com/servo/servo",
+      "outcome": "complete",
+      "load_ms": 1743,
+      "title": "GitHub - servo/servo: Servo aims to empower developers with a lightweight, high-performance alternative for embedding web technologies in applications. · GitHub"
+    },
+    {
+      "url": "https://docs.rs/",
+      "outcome": "complete",
+      "load_ms": 624,
+      "title": "Docs.rs"
+    },
+    {
+      "url": "https://www.bbc.com/news",
+      "outcome": "complete",
+      "load_ms": 852,
+      "title": "BBC News - Breaking news, video and the latest top stories from the U.S. and around the world"
+    },
+    {
+      "url": "https://lite.cnn.com/",
+      "outcome": "complete",
+      "load_ms": 219,
+      "title": "Breaking News, Latest News and Videos | CNN"
+    },
+    {
+      "url": "https://example.com/",
+      "outcome": "complete",
+      "load_ms": 241,
+      "title": "Example Domain"
+    }
+  ],
+  "snapshots": [
+    {
+      "label": "baseline_no_tabs",
+      "seconds_from_start": 3.000862,
+      "processes": [
+        {
+          "pid": 8020,
+          "parent_pid": 4608,
+          "name": "spike.exe",
+          "private_bytes": 5509120,
+          "working_set_bytes": 17534976
+        }
+      ],
+      "total_private_bytes": 5509120,
+      "total_working_set_bytes": 17534976,
+      "system_commit_bytes": 11189411840,
+      "error": null
+    },
+    {
+      "label": "one_tab",
+      "seconds_from_start": 6.4375827,
+      "processes": [
+        {
+          "pid": 8020,
+          "parent_pid": 4608,
+          "name": "spike.exe",
+          "private_bytes": 7180288,
+          "working_set_bytes": 26005504
+        },
+        {
+          "pid": 588,
+          "parent_pid": 8020,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 31571968,
+          "working_set_bytes": 104767488
+        },
+        {
+          "pid": 5788,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 4657152,
+          "working_set_bytes": 15253504
+        },
+        {
+          "pid": 19932,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 9433088,
+          "working_set_bytes": 25718784
+        },
+        {
+          "pid": 2248,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 64868352,
+          "working_set_bytes": 110026752
+        },
+        {
+          "pid": 18188,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 103317504,
+          "working_set_bytes": 102072320
+        },
+        {
+          "pid": 5116,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 14528512,
+          "working_set_bytes": 47071232
+        }
+      ],
+      "total_private_bytes": 235556864,
+      "total_working_set_bytes": 430915584,
+      "system_commit_bytes": 11494535168,
+      "error": null
+    },
+    {
+      "label": "all_tabs",
+      "seconds_from_start": 23.8278072,
+      "processes": [
+        {
+          "pid": 8020,
+          "parent_pid": 4608,
+          "name": "spike.exe",
+          "private_bytes": 7847936,
+          "working_set_bytes": 26796032
+        },
+        {
+          "pid": 588,
+          "parent_pid": 8020,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 71102464,
+          "working_set_bytes": 158138368
+        },
+        {
+          "pid": 18188,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 197242880,
+          "working_set_bytes": 124076032
+        },
+        {
+          "pid": 16092,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 32645120,
+          "working_set_bytes": 102580224
+        },
+        {
+          "pid": 5788,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 4702208,
+          "working_set_bytes": 15298560
+        },
+        {
+          "pid": 18404,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 20295680,
+          "working_set_bytes": 47955968
+        },
+        {
+          "pid": 19224,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 26460160,
+          "working_set_bytes": 64770048
+        },
+        {
+          "pid": 26436,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 99475456,
+          "working_set_bytes": 154656768
+        },
+        {
+          "pid": 11024,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 21262336,
+          "working_set_bytes": 50495488
+        },
+        {
+          "pid": 2248,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 67801088,
+          "working_set_bytes": 115257344
+        },
+        {
+          "pid": 2272,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 28852224,
+          "working_set_bytes": 66772992
+        },
+        {
+          "pid": 4832,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 18882560,
+          "working_set_bytes": 46448640
+        },
+        {
+          "pid": 6548,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 18878464,
+          "working_set_bytes": 47513600
+        },
+        {
+          "pid": 2464,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 21753856,
+          "working_set_bytes": 50089984
+        },
+        {
+          "pid": 25696,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 21934080,
+          "working_set_bytes": 52195328
+        },
+        {
+          "pid": 13828,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 37281792,
+          "working_set_bytes": 70070272
+        },
+        {
+          "pid": 6044,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 21651456,
+          "working_set_bytes": 55955456
+        },
+        {
+          "pid": 7932,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 30191616,
+          "working_set_bytes": 70787072
+        },
+        {
+          "pid": 5116,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 24113152,
+          "working_set_bytes": 60825600
+        },
+        {
+          "pid": 20528,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 21237760,
+          "working_set_bytes": 58052608
+        },
+        {
+          "pid": 19188,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 19316736,
+          "working_set_bytes": 48062464
+        },
+        {
+          "pid": 26536,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 44199936,
+          "working_set_bytes": 96161792
+        },
+        {
+          "pid": 18264,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 18890752,
+          "working_set_bytes": 46452736
+        },
+        {
+          "pid": 11236,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 29782016,
+          "working_set_bytes": 69861376
+        },
+        {
+          "pid": 14348,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 22806528,
+          "working_set_bytes": 52256768
+        },
+        {
+          "pid": 19932,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 10956800,
+          "working_set_bytes": 28069888
+        },
+        {
+          "pid": 23928,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 35512320,
+          "working_set_bytes": 76976128
+        },
+        {
+          "pid": 21140,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 152354816,
+          "working_set_bytes": 215158784
+        }
+      ],
+      "total_private_bytes": 1127432192,
+      "total_working_set_bytes": 2071736320,
+      "system_commit_bytes": 12492062720,
+      "error": null
+    },
+    {
+      "label": "after_close_immediate",
+      "seconds_from_start": 24.0873909,
+      "processes": [
+        {
+          "pid": 8020,
+          "parent_pid": 4608,
+          "name": "spike.exe",
+          "private_bytes": 7766016,
+          "working_set_bytes": 26812416
+        },
+        {
+          "pid": 588,
+          "parent_pid": 8020,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 64716800,
+          "working_set_bytes": 151871488
+        },
+        {
+          "pid": 2464,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 21753856,
+          "working_set_bytes": 50089984
+        },
+        {
+          "pid": 5788,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 4759552,
+          "working_set_bytes": 15335424
+        },
+        {
+          "pid": 25696,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 21946368,
+          "working_set_bytes": 52756480
+        },
+        {
+          "pid": 19932,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 11014144,
+          "working_set_bytes": 28102656
+        },
+        {
+          "pid": 21140,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 145866752,
+          "working_set_bytes": 211415040
+        },
+        {
+          "pid": 2272,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 28852224,
+          "working_set_bytes": 66772992
+        },
+        {
+          "pid": 23928,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 35528704,
+          "working_set_bytes": 77438976
+        },
+        {
+          "pid": 18188,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 196427776,
+          "working_set_bytes": 123326464
+        },
+        {
+          "pid": 5116,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 24121344,
+          "working_set_bytes": 60661760
+        },
+        {
+          "pid": 2248,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 67801088,
+          "working_set_bytes": 115281920
+        }
+      ],
+      "total_private_bytes": 630554624,
+      "total_working_set_bytes": 979865600,
+      "system_commit_bytes": 11899006976,
+      "error": null
+    },
+    {
+      "label": "after_close_settled",
+      "seconds_from_start": 33.8280337,
+      "processes": [
+        {
+          "pid": 8020,
+          "parent_pid": 4608,
+          "name": "spike.exe",
+          "private_bytes": 7692288,
+          "working_set_bytes": 26755072
+        },
+        {
+          "pid": 588,
+          "parent_pid": 8020,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 60215296,
+          "working_set_bytes": 146944000
+        },
+        {
+          "pid": 2248,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 94326784,
+          "working_set_bytes": 145727488
+        },
+        {
+          "pid": 19932,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 12025856,
+          "working_set_bytes": 29052928
+        },
+        {
+          "pid": 5116,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 23326720,
+          "working_set_bytes": 60030976
+        },
+        {
+          "pid": 5788,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 5681152,
+          "working_set_bytes": 24252416
+        },
+        {
+          "pid": 18188,
+          "parent_pid": 588,
+          "name": "msedgewebview2.exe",
+          "private_bytes": 160550912,
+          "working_set_bytes": 124473344
+        }
+      ],
+      "total_private_bytes": 363819008,
+      "total_working_set_bytes": 557236224,
+      "system_commit_bytes": 11505119232,
+      "error": null
+    }
+  ],
+  "returned_fraction": 0.85618825863518,
+  "os": "windows"
+}
