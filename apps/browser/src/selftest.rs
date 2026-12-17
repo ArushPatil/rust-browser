@@ -57,6 +57,7 @@ struct Check {
 struct Numbers {
     startup_ms: u128,
     first_page_ms: u128,
+    download_ms: u128,
     busy_tabs_load_ms: u128,
     memory_baseline_mib: u64,
     memory_peak_mib: u64,
@@ -159,6 +160,7 @@ impl SelfTest {
                 "a page's pop-up opens as a tab and closes itself",
                 Self::popup,
             ),
+            ("a file downloads to the Downloads folder", Self::download),
             ("a lookalike bank site is stopped", Self::lookalike),
             (
                 "a bank site asked for over http loads over https",
@@ -676,6 +678,47 @@ impl SelfTest {
         }
     }
 
+    fn download(&mut self, r: &mut Running) -> Progress {
+        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+        let Some(home) = home else {
+            return Progress::Skip("no home folder to look in".into());
+        };
+        let file = PathBuf::from(home)
+            .join("Downloads")
+            .join(format!("rust-browser-selftest-{}.txt", std::process::id()));
+        match self.stage {
+            0 => {
+                let _ = std::fs::remove_file(&file);
+                let url = self.url(&format!("/download?n={}", std::process::id()));
+                Self::navigate(r, url.as_str());
+                self.stage = 1;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 if file.exists() => {
+                self.screenshot("6-download");
+                self.numbers.download_ms = self.mark.elapsed().as_millis();
+                self.stage = 2;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 if self.after(30) => Progress::Fail(format!("{} never appeared", file.display())),
+            2 if self.after(2) => {
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                let _ = std::fs::remove_file(&file);
+                let page = Self::active_url(r);
+                if !text.contains("self-test") {
+                    return Progress::Fail(format!("the file holds {text:?}"));
+                }
+                Progress::Pass(format!(
+                    "saved in {} ms; the tab stayed on {page}",
+                    self.numbers.download_ms
+                ))
+            }
+            _ => Progress::Wait,
+        }
+    }
+
     fn lookalike(&mut self, r: &mut Running) -> Progress {
         if self.stage == 0 {
             Self::navigate(r, "http://hdfcbnak.com/");
@@ -1025,9 +1068,21 @@ fn answer(mut stream: TcpStream) {
     let target = request.split_whitespace().nth(1).unwrap_or("/");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let n = query.strip_prefix("n=").unwrap_or("");
-    let body = page(path, n);
+    let (kind, extra, body) = if path == "/download" {
+        // A file the browser should save, not show.
+        let name: String = n.chars().filter(char::is_ascii_digit).collect();
+        (
+            "text/plain",
+            format!(
+                "Content-Disposition: attachment; filename=\"rust-browser-selftest-{name}.txt\"\r\n"
+            ),
+            "downloaded by the Rust Browser self-test\n".to_owned(),
+        )
+    } else {
+        ("text/html; charset=utf-8", String::new(), page(path, n))
+    };
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{extra}Cache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes());

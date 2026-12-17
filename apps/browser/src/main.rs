@@ -28,6 +28,7 @@ fn main() -> Result<()> {
         return self_test(began);
     }
     init_logging(None);
+    log_panics();
     if first.as_deref() == Some("--verify-log") {
         return verify_log(std::env::args().nth(2));
     }
@@ -40,8 +41,36 @@ fn main() -> Result<()> {
     let result = app.finish();
     if let Err(error) = &result {
         log::error!("{error:#}");
+        log::logger().flush();
+        let mut text =
+            format!("Rust Browser couldn't start or stopped with an error:\n\n{error:#}");
+        if format!("{error:#}").to_lowercase().contains("webview") {
+            text.push_str(
+                "\n\nRust Browser needs the Microsoft Edge WebView2 Runtime, which Windows 10 \
+                 and 11 usually include. If it's missing, install it from Microsoft's \
+                 WebView2 page, then try again.",
+            );
+        }
+        if let Some(dir) = platform::data_dir() {
+            text.push_str(&format!(
+                "\n\nDetails are in {}",
+                dir.join("browser.log").display()
+            ));
+        }
+        platform::show_error("Rust Browser", &text);
     }
     result
+}
+
+/// Writes a panic to the log before the process stops, so a crash leaves a trace.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        log::error!("crashed: {info}\n{backtrace}");
+        log::logger().flush();
+        default(info);
+    }));
 }
 
 /// `browser --self-test [report.json]`: see `app/selftest.rs`. Exits with 0 when every
@@ -54,6 +83,7 @@ fn self_test(began: std::time::Instant) -> Result<()> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(selftest::default_report);
     init_logging(Some(report.with_extension("log")));
+    log_panics();
     log::info!(
         "Rust Browser {} self-test; throwaway data in {}",
         env!("CARGO_PKG_VERSION"),
@@ -106,8 +136,12 @@ fn init_logging(file: Option<std::path::PathBuf>) {
     if let Some(file) = file.and_then(|path| std::fs::File::create(path).ok()) {
         builder.target(env_logger::Target::Pipe(Box::new(file)));
     } else if cfg!(all(windows, not(debug_assertions)))
-        && let Some(file) =
-            platform::data_dir().and_then(|dir| std::fs::File::create(dir.join("browser.log")).ok())
+        && let Some(file) = platform::data_dir().and_then(|dir| {
+            // Keep the last run's log, so a crash's log survives the restart after it.
+            let log = dir.join("browser.log");
+            let _ = std::fs::rename(&log, dir.join("browser.previous.log"));
+            std::fs::File::create(log).ok()
+        })
     {
         builder.target(env_logger::Target::Pipe(Box::new(file)));
     }

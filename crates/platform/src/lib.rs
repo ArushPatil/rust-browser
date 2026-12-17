@@ -185,6 +185,19 @@ pub fn hide_from_capture(window: isize, hide: bool) -> bool {
     }
 }
 
+/// Tells the user something went wrong, in a window of its own (Windows) or on the
+/// terminal (elsewhere). For failures before the browser window exists.
+pub fn show_error(title: &str, text: &str) {
+    #[cfg(windows)]
+    {
+        windows_impl::show_error(title, text);
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("{title}: {text}");
+    }
+}
+
 /// Whether a process is still running; `None` where this can't be told.
 pub fn process_alive(pid: u32) -> Option<bool> {
     #[cfg(windows)]
