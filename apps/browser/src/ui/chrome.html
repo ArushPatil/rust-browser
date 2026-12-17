@@ -100,8 +100,19 @@
 
   /* Toolbar */
   #bar {
+    position: relative;
     height: 44px; display: flex; align-items: center; gap: 2px; padding: 0 8px;
     background: var(--bar); border-bottom: 1px solid var(--line);
+  }
+  /* A thin moving line along the bottom while the page loads. */
+  #bar.loading::after {
+    content: ""; position: absolute; left: 0; bottom: -1px; height: 2px; width: 30%;
+    background: var(--accent); border-radius: 2px;
+    animation: load 1.1s ease-in-out 9; /* stops after ~10 s, so a stuck page costs no CPU */
+  }
+  @keyframes load { from { left: -30%; } to { left: 100%; } }
+  @media (prefers-reduced-motion: reduce) {
+    #bar.loading::after { animation: none; left: 0; width: 100%; opacity: .5; }
   }
   .icon {
     width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center;
@@ -347,6 +358,7 @@
 
   function render() {
     renderTabs();
+    $("bar").classList.toggle("loading", !!state.loading);
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
     if (state.activeId !== shownTab) {
