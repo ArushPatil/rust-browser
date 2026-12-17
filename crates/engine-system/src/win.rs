@@ -1,25 +1,34 @@
-//! WebView2-only extras that wry doesn't expose: browser shortcuts typed inside a page, and
-//! whether a page is playing sound. These use the WebView2 COM API on the controller wry
-//! gives us, so they live here rather than in `crates/platform`.
+//! WebView2-only extras that wry doesn't expose: browser shortcuts typed inside a page,
+//! whether a page is playing sound, ad blocking, full screen, crashes, `window.close()`,
+//! and keeping hidden tabs' memory and CPU low. These use the WebView2 COM API on the
+//! controller wry gives us, so they live here rather than in `crates/platform`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use engine_api::Shortcut;
+use engine_api::{LoadState, TabId};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
-    COREWEBVIEW2_PHYSICAL_KEY_STATUS, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2_2, ICoreWebView2_8,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_PHYSICAL_KEY_STATUS, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2_2,
+    ICoreWebView2_3, ICoreWebView2_8, ICoreWebView2_19,
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
+    AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    DOMContentLoadedEventHandler, ProcessFailedEventHandler, TrySuspendCompletedHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::core::Interface;
 use windows::core::{PWSTR, w};
 use wry::{WebView, WebViewExtWindows};
 
-use crate::imp::Waker;
+use crate::imp::{Shared, Waker};
 use crate::keys::shortcut_for_virtual_key;
 
 fn held(key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
@@ -30,7 +39,7 @@ fn held(key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
 /// Catches browser shortcuts (Ctrl+T, Ctrl+L, Alt+Left...) before the page sees them and
 /// queues them for the shell. A page can't fake these: they come from WebView2's own
 /// keyboard handling, not from script.
-pub(crate) fn watch_shortcuts(webview: &WebView, queue: Rc<RefCell<Vec<Shortcut>>>, waker: Waker) {
+pub(crate) fn watch_shortcuts(webview: &WebView, queue: ShortcutSink, waker: Waker) {
     let controller = webview.controller();
     let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
@@ -61,7 +70,7 @@ pub(crate) fn watch_shortcuts(webview: &WebView, queue: Rc<RefCell<Vec<Shortcut>
         if repeat && matches!(shortcut, Shortcut::NewTab | Shortcut::CloseTab) {
             return Ok(());
         }
-        queue.borrow_mut().push(shortcut);
+        (queue.0)(shortcut);
         waker();
         Ok(())
     }));
@@ -171,5 +180,171 @@ pub(crate) fn block_requests(webview: &WebView, block: engine_api::BlockCheck) {
     };
     if let Err(error) = added {
         log::warn!("can't block ads in a WebView2 page: {error}");
+    }
+}
+
+/// Hooks up everything a tab needs beyond what wry does: shortcuts, ad blocking, the
+/// "page parsed" step, full screen, crashes and `window.close()`.
+pub(crate) fn attach(webview: &WebView, tab: TabId, shared: &Rc<Shared>) {
+    let waker = shared.waker.clone();
+    watch_shortcuts(webview, shared_queue(shared, |s| &s.shortcuts), waker);
+    if let Some(filter) = shared.filter.borrow().as_ref() {
+        block_requests(webview, filter.block.clone());
+    }
+    let controller = webview.controller();
+    // SAFETY: plain COM call on wry's live controller.
+    let core = match unsafe { controller.CoreWebView2() } {
+        Ok(core) => core,
+        Err(error) => {
+            log::warn!("can't watch a WebView2 page's events: {error}");
+            return;
+        }
+    };
+    let mut token = 0i64;
+
+    let weak = Rc::downgrade(shared);
+    let parsed = DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+        if let Some(shared) = weak.upgrade() {
+            if let Some(info) = shared.info.borrow_mut().get_mut(&tab) {
+                info.load = Some(LoadState::HeadParsed);
+            }
+            shared.parsed.borrow_mut().push(tab);
+            shared.wake();
+        }
+        Ok(())
+    }));
+    // SAFETY: `core` is live; WebView2 keeps each handler alive with the webview.
+    if let Err(error) = unsafe {
+        core.cast::<ICoreWebView2_2>()
+            .and_then(|core2| core2.add_DOMContentLoaded(&parsed, &mut token))
+    } {
+        log::debug!("no DOMContentLoaded in this WebView2: {error}");
+    }
+
+    let weak = Rc::downgrade(shared);
+    let fullscreen =
+        ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
+            let (Some(sender), Some(shared)) = (sender, weak.upgrade()) else {
+                return Ok(());
+            };
+            let mut on = windows::core::BOOL::default();
+            // SAFETY: `sender` is the live webview for this callback.
+            unsafe { sender.ContainsFullScreenElement(&mut on)? };
+            shared.fullscreen.borrow_mut().push((tab, on.as_bool()));
+            shared.wake();
+            Ok(())
+        }));
+    // SAFETY: as above.
+    let watched = unsafe { core.add_ContainsFullScreenElementChanged(&fullscreen, &mut token) };
+    if let Err(error) = watched {
+        log::warn!("can't watch full screen in a WebView2 page: {error}");
+    }
+
+    let weak = Rc::downgrade(shared);
+    let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        let (Some(args), Some(shared)) = (args, weak.upgrade()) else {
+            return Ok(());
+        };
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        // SAFETY: `args` is live for this callback.
+        unsafe { args.ProcessFailedKind(&mut kind)? };
+        let reason = match kind {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => "the page's process stopped",
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                "the page stopped responding"
+            }
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                "Edge's browser process stopped"
+            }
+            // A GPU or utility process: WebView2 restarts those itself.
+            _ => {
+                log::warn!("a WebView2 helper process failed ({kind:?}); it restarts itself");
+                return Ok(());
+            }
+        };
+        log::error!("tab {tab}: {reason}");
+        if let Some(info) = shared.info.borrow_mut().get_mut(&tab) {
+            info.crashed = Some(reason.to_owned());
+            info.load = None;
+        }
+        shared.wake();
+        Ok(())
+    }));
+    // SAFETY: as above.
+    if let Err(error) = unsafe { core.add_ProcessFailed(&failed, &mut token) } {
+        log::warn!("can't watch crashes in a WebView2 page: {error}");
+    }
+
+    let weak = Rc::downgrade(shared);
+    let close = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+        if let Some(shared) = weak.upgrade() {
+            shared.closed_by_page.borrow_mut().push(tab);
+            shared.wake();
+        }
+        Ok(())
+    }));
+    // SAFETY: as above.
+    if let Err(error) = unsafe { core.add_WindowCloseRequested(&close, &mut token) } {
+        log::warn!("can't watch window.close() in a WebView2 page: {error}");
+    }
+}
+
+/// The shortcut queue, as `watch_shortcuts` takes it.
+fn shared_queue(shared: &Rc<Shared>, pick: fn(&Shared) -> &RefCell<Vec<Shortcut>>) -> ShortcutSink {
+    let weak = Rc::downgrade(shared);
+    ShortcutSink(Rc::new(move |shortcut| {
+        if let Some(shared) = weak.upgrade() {
+            pick(&shared).borrow_mut().push(shortcut);
+        }
+    }))
+}
+
+/// Where `watch_shortcuts` puts the shortcuts it catches.
+#[derive(Clone)]
+pub(crate) struct ShortcutSink(Rc<dyn Fn(Shortcut)>);
+
+/// Asks WebView2 to keep a hidden tab's memory low (it trims caches and gives memory back
+/// to Windows), or to return to normal when the tab shows again. Needs WebView2 1.0.2210
+/// or newer; does nothing on older runtimes.
+pub(crate) fn set_low_memory(webview: &WebView, low: bool) {
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    // SAFETY: plain COM calls on wry's live controller and the webview it owns.
+    let result = unsafe {
+        webview
+            .controller()
+            .CoreWebView2()
+            .and_then(|core| core.cast::<ICoreWebView2_19>())
+            .and_then(|core| core.SetMemoryUsageTargetLevel(level))
+    };
+    if let Err(error) = result {
+        log::debug!("memory target on a WebView2 page: {error}");
+    }
+}
+
+/// Suspends a hidden tab: its scripts and timers stop and WebView2 frees most of its
+/// memory. Showing the tab again resumes it.
+pub(crate) fn suspend(webview: &WebView, tab: TabId) {
+    let handler = TrySuspendCompletedHandler::create(Box::new(move |result, suspended| {
+        match result {
+            Ok(()) if suspended => log::info!("tab {tab} was hidden a while; suspended it"),
+            Ok(()) => log::debug!("tab {tab} couldn't be suspended now"),
+            Err(error) => log::debug!("suspending tab {tab}: {error}"),
+        }
+        Ok(())
+    }));
+    // SAFETY: plain COM calls on wry's live controller and the webview it owns.
+    let result = unsafe {
+        webview
+            .controller()
+            .CoreWebView2()
+            .and_then(|core| core.cast::<ICoreWebView2_3>())
+            .and_then(|core| core.TrySuspend(&handler))
+    };
+    if let Err(error) = result {
+        log::debug!("suspending tab {tab}: {error}");
     }
 }

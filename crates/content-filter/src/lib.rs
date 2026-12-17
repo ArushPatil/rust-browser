@@ -295,9 +295,20 @@ fn saved_path() -> Option<PathBuf> {
 
 /// Downloads the lists, builds an engine, saves it to `path` and returns it serialized.
 fn download(path: &PathBuf) -> Option<Vec<u8>> {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    let agent = ureq::Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .build()
+        .new_agent();
     let mut set = FilterSet::new(false);
     for url in LISTS {
-        let text = ureq::get(url).call().and_then(|mut response| {
+        let text = agent.get(url).call().and_then(|mut response| {
             response
                 .body_mut()
                 .with_config()
@@ -325,7 +336,7 @@ fn download(path: &PathBuf) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// The lists' name for a request type, from Servo's or WebView2's own name for it.
+/// The lists' name for a request type, from WebView2's (or WebKit's) own name for it.
 pub fn request_kind(name: &str) -> &'static str {
     match name.to_ascii_lowercase().as_str() {
         "document" => "document",
@@ -333,7 +344,6 @@ pub fn request_kind(name: &str) -> &'static str {
         "image" | "imageset" | "favicon" => "image",
         "style" | "stylesheet" => "stylesheet",
         "iframe" | "frame" | "subdocument" => "subdocument",
-        // Servo gives fetch() and XMLHttpRequest no destination ("None").
         "none" | "fetch" | "xmlhttprequest" | "json" | "eventsource" => "xmlhttprequest",
         "audio" | "video" | "track" | "media" => "media",
         "font" => "font",

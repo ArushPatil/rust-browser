@@ -11,7 +11,9 @@ adblock = "0.13.7"
 log.workspace = true
 platform.workspace = true
 serde_json.workspace = true
-ureq = "3.6"
+# The system TLS stack (SChannel on Windows, Security.framework on macOS), so the list
+# downloads trust the same certificates as the rest of the machine, including a company's own.
+ureq = { version = "3.6", default-features = false, features = ["gzip", "native-tls-no-default"] }
 
 [lints]
 workspace = true

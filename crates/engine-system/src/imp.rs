@@ -1,19 +1,22 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use engine_api::{
-    Bounds, Engine, EngineError, EngineEvent, EngineKind, FilterHooks, LoadState, ScriptCallback,
-    Shortcut, TabId, TabIdAllocator, TabInfo, TabOrder, Url,
+    Bounds, Engine, EngineError, EngineEvent, FilterHooks, LoadState, ScriptCallback, Shortcut,
+    TabId, TabIdAllocator, TabInfo, TabOrder, Url,
 };
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
-use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
+use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
 
-/// Wakes the shell's event loop. Called on the UI thread after a script result arrives, so
-/// the shell calls [`Engine::pump`] and the result reaches its callback.
+use crate::ChromeView;
+
+/// Wakes the shell's event loop. Called on the UI thread after a page event arrives, so the
+/// shell calls [`Engine::pump`] and the event reaches it.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// The parent window, re-borrowed for each new child view.
@@ -21,39 +24,163 @@ pub(crate) struct Parent(pub(crate) RawWindowHandle);
 
 impl HasWindowHandle for Parent {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-        // SAFETY: `SystemEngine::new`'s caller promised the window outlives the engine,
-        // and the engine owns this `Parent`.
+        // SAFETY: `SystemEngine::new`'s and `ChromeView::new`'s callers promised the
+        // window outlives the view, and the view's owner holds this `Parent`.
         Ok(unsafe { WindowHandle::borrow_raw(self.0) })
     }
 }
 
-type InfoMap = Rc<RefCell<HashMap<TabId, TabInfo>>>;
+pub(crate) fn rect(bounds: Bounds) -> Rect {
+    Rect {
+        position: PhysicalPosition::new(bounds.x, bounds.y).into(),
+        size: PhysicalSize::new(bounds.width.max(1), bounds.height.max(1)).into(),
+    }
+}
 
-/// The system webview engine. Lives on the UI thread.
-pub struct SystemEngine {
+/// What the tabs' page callbacks share with the engine. Callbacks hold it weakly, so
+/// dropping the engine frees it.
+pub(crate) struct Shared {
     parent: Parent,
-    bounds: Bounds,
-    visible: bool,
-    ids: TabIdAllocator,
-    order: TabOrder,
-    webviews: HashMap<TabId, WebView>,
-    info: InfoMap,
-    waker: Waker,
-    next_script: u64,
-    pending_scripts: HashMap<u64, ScriptCallback>,
-    script_tx: Sender<(u64, String)>,
-    script_rx: Receiver<(u64, String)>,
-    /// URLs pages asked to open in a new window, waiting to become tabs in `pump`.
-    popups: Rc<RefCell<Vec<String>>>,
-    /// Tabs whose page finished loading and whose icon we haven't looked up yet.
-    needs_icon: Rc<RefCell<Vec<TabId>>>,
-    /// Browser shortcuts typed inside pages, waiting to become events in `pump`.
-    shortcuts: Rc<RefCell<Vec<Shortcut>>>,
-    events: Vec<EngineEvent>,
+    pub(crate) waker: Waker,
+    ids: RefCell<TabIdAllocator>,
+    pub(crate) info: RefCell<HashMap<TabId, TabInfo>>,
+    bounds: Cell<Bounds>,
     /// The ad blocker's hooks, once the shell hands them over.
-    filter: Option<FilterHooks>,
-    /// Hiding scripts worked out from a page's classes and ids, waiting to run in `pump`.
-    pending_css: Rc<RefCell<Vec<(TabId, String)>>>,
+    pub(crate) filter: RefCell<Option<FilterHooks>>,
+    /// Views made for pages' new windows (sign-in popups, target=_blank links), waiting
+    /// to become tabs in `pump`.
+    adopted: RefCell<Vec<(TabId, WebView)>>,
+    /// Addresses pages asked to open where a view couldn't be handed over, opened as
+    /// plain new tabs in `pump`.
+    popups: RefCell<Vec<String>>,
+    /// Tabs whose page is parsed: hide the site's ad boxes now, before it finishes.
+    pub(crate) parsed: RefCell<Vec<TabId>>,
+    /// Tabs whose page finished: look for generic ad boxes and the icon.
+    finished: RefCell<Vec<TabId>>,
+    /// Hiding scripts worked out from a page's classes and ids, waiting to run.
+    css: RefCell<Vec<(TabId, String)>>,
+    /// Browser shortcuts typed inside pages.
+    pub(crate) shortcuts: RefCell<Vec<Shortcut>>,
+    /// Pages entering or leaving full screen.
+    pub(crate) fullscreen: RefCell<Vec<(TabId, bool)>>,
+    /// Pages that closed themselves with `window.close()`.
+    pub(crate) closed_by_page: RefCell<Vec<TabId>>,
+    /// The interface's WebView2 environment, shared by every tab: one browser process,
+    /// and new tabs open without starting a new one.
+    #[cfg(windows)]
+    pub(crate) environment:
+        Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>,
+}
+
+impl Shared {
+    pub(crate) fn wake(&self) {
+        (self.waker)();
+    }
+
+    fn allocate(&self, url: &str) -> TabId {
+        let tab = self.ids.borrow_mut().allocate();
+        self.info.borrow_mut().insert(
+            tab,
+            TabInfo {
+                url: Some(url.to_owned()),
+                load: Some(LoadState::Started),
+                ..TabInfo::default()
+            },
+        );
+        tab
+    }
+}
+
+/// Builds one tab's view. `url` is `None` for a view a page's new window will fill.
+fn build_tab(
+    shared: &Rc<Shared>,
+    tab: TabId,
+    url: Option<&Url>,
+    visible: bool,
+) -> Result<WebView, EngineError> {
+    let load = Rc::downgrade(shared);
+    let title = Rc::downgrade(shared);
+    let popup = Rc::downgrade(shared);
+    let mut builder = WebViewBuilder::new()
+        .with_bounds(rect(shared.bounds.get()))
+        .with_visible(visible)
+        .with_on_page_load_handler(move |event, url| {
+            let Some(shared) = load.upgrade() else { return };
+            let started = matches!(event, PageLoadEvent::Started);
+            if let Some(info) = shared.info.borrow_mut().get_mut(&tab) {
+                info.load = Some(if started {
+                    LoadState::Started
+                } else {
+                    LoadState::Complete
+                });
+                if started {
+                    info.crashed = None;
+                }
+                info.url = Some(url.clone());
+            }
+            if started {
+                log::info!("Navigation started: {url}");
+            } else {
+                log::info!("Page finished: {url}");
+                shared.finished.borrow_mut().push(tab);
+            }
+            shared.wake();
+        })
+        .with_document_title_changed_handler(move |text| {
+            let Some(shared) = title.upgrade() else {
+                return;
+            };
+            if let Some(info) = shared.info.borrow_mut().get_mut(&tab) {
+                info.title = Some(text);
+            }
+            shared.wake();
+        })
+        .with_new_window_req_handler(move |url, features| new_window(&popup, url, features));
+    if let Some(url) = url {
+        builder = builder.with_url(url.as_str());
+    }
+    #[cfg(windows)]
+    if let Some(environment) = &shared.environment {
+        use wry::WebViewBuilderExtWindows;
+        builder = builder.with_environment(environment.clone());
+    }
+    let webview = builder.build_as_child(&shared.parent).map_err(backend)?;
+    #[cfg(windows)]
+    crate::win::attach(&webview, tab, shared);
+    Ok(webview)
+}
+
+/// A page asked for a new window. On Windows the new window becomes a tab of ours that
+/// keeps its link to the page that opened it, so sign-in popups (banks, "Sign in with
+/// Google") can report back. Elsewhere it opens as a plain new tab.
+fn new_window(
+    shared: &Weak<Shared>,
+    url: String,
+    _features: NewWindowFeatures,
+) -> NewWindowResponse {
+    let Some(shared) = shared.upgrade() else {
+        return NewWindowResponse::Deny;
+    };
+    #[cfg(windows)]
+    if shared.environment.is_some() {
+        use wry::WebViewExtWindows;
+        let tab = shared.allocate(&url);
+        match build_tab(&shared, tab, None, false) {
+            Ok(webview) => {
+                let core = webview.webview();
+                shared.adopted.borrow_mut().push((tab, webview));
+                shared.wake();
+                return NewWindowResponse::Create { webview: core };
+            }
+            Err(error) => {
+                log::warn!("making a tab for a page's new window: {error}");
+                shared.info.borrow_mut().remove(&tab);
+            }
+        }
+    }
+    shared.popups.borrow_mut().push(url);
+    shared.wake();
+    NewWindowResponse::Deny
 }
 
 /// Finds the page's icon: the first `<link rel="icon">` (any of its spellings), or else
@@ -80,51 +207,38 @@ pub(crate) fn usable_icon_url(text: &str) -> Option<String> {
     matches!(url.scheme(), "http" | "https").then(|| url.to_string())
 }
 
+/// How long a hidden tab waits before WebView2 suspends it (no scripts or timers run,
+/// and most of its memory is given back). Set `RUST_BROWSER_SUSPEND_SECONDS` to change
+/// it; 0 turns it off.
+fn suspend_after() -> Option<Duration> {
+    let seconds = std::env::var("RUST_BROWSER_SUSPEND_SECONDS")
+        .ok()
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .unwrap_or(120.0);
+    (seconds > 0.0).then(|| Duration::from_secs_f64(seconds))
+}
+
+/// The system webview engine. Lives on the UI thread.
+pub struct SystemEngine {
+    shared: Rc<Shared>,
+    visible: bool,
+    order: TabOrder,
+    webviews: HashMap<TabId, WebView>,
+    next_script: u64,
+    pending_scripts: HashMap<u64, ScriptCallback>,
+    script_tx: Sender<(u64, String)>,
+    script_rx: Receiver<(u64, String)>,
+    events: Vec<EngineEvent>,
+    /// Hidden tabs, and since when.
+    hidden_since: HashMap<TabId, Instant>,
+    /// Hidden tabs WebView2 was asked to suspend.
+    suspended: HashSet<TabId>,
+    suspend_after: Option<Duration>,
+}
+
 impl SystemEngine {
-    /// Turns on ad blocking for tabs opened from now on. Network blocking needs WebView2
-    /// (Windows); hiding ad boxes works on both platforms.
-    pub fn set_filter_hooks(&mut self, hooks: FilterHooks) {
-        self.filter = Some(hooks);
-    }
-
-    /// Hides a loaded page's ad boxes: the site's own rules at once, then the generic
-    /// rules that match the classes and ids on the page.
-    fn hide_ads(&mut self, tab: TabId) {
-        let Some(filter) = self.filter.clone() else {
-            return;
-        };
-        let Some(url) = self
-            .info
-            .borrow()
-            .get(&tab)
-            .and_then(|info| info.url.clone())
-        else {
-            return;
-        };
-        if let (Some(script), Some(webview)) = ((filter.site_script)(&url), self.webviews.get(&tab))
-        {
-            let _ = webview.evaluate_script(&script);
-        }
-        let pending = self.pending_css.clone();
-        let waker = self.waker.clone();
-        let collected = self.evaluate_script(
-            tab,
-            filter.collect_script,
-            Box::new(move |result| {
-                if let Ok(found) = result
-                    && let Some(script) = (filter.generic_script)(&url, &found)
-                {
-                    pending.borrow_mut().push((tab, script));
-                    waker();
-                }
-            }),
-        );
-        if let Err(error) = collected {
-            log::debug!("looking for ad boxes in {tab}: {error}");
-        }
-    }
-
-    /// Creates the engine. Child views are made on demand, one per tab.
+    /// Creates the engine. Tab views are made on demand, one per tab, and share the
+    /// interface view's browser process.
     ///
     /// # Safety
     ///
@@ -134,34 +248,99 @@ impl SystemEngine {
         parent: RawWindowHandle,
         bounds: Bounds,
         waker: Waker,
+        chrome: &ChromeView,
     ) -> Result<Self, EngineError> {
+        #[cfg(not(windows))]
+        let _ = chrome;
         let (script_tx, script_rx) = mpsc::channel();
-        Ok(Self {
+        let shared = Rc::new(Shared {
             parent: Parent(parent),
-            bounds,
+            waker,
+            ids: RefCell::default(),
+            info: RefCell::default(),
+            bounds: Cell::new(bounds),
+            filter: RefCell::default(),
+            adopted: RefCell::default(),
+            popups: RefCell::default(),
+            parsed: RefCell::default(),
+            finished: RefCell::default(),
+            css: RefCell::default(),
+            shortcuts: RefCell::default(),
+            fullscreen: RefCell::default(),
+            closed_by_page: RefCell::default(),
+            #[cfg(windows)]
+            environment: Some(chrome.environment()),
+        });
+        Ok(Self {
+            shared,
             visible: true,
-            ids: TabIdAllocator::default(),
             order: TabOrder::default(),
             webviews: HashMap::new(),
-            info: Rc::default(),
-            waker,
             next_script: 0,
             pending_scripts: HashMap::new(),
             script_tx,
             script_rx,
-            popups: Rc::default(),
-            needs_icon: Rc::default(),
-            shortcuts: Rc::default(),
             events: Vec::new(),
-            filter: None,
-            pending_css: Rc::default(),
+            hidden_since: HashMap::new(),
+            suspended: HashSet::new(),
+            suspend_after: suspend_after(),
         })
     }
 
-    fn rect(&self) -> Rect {
-        Rect {
-            position: PhysicalPosition::new(self.bounds.x, self.bounds.y).into(),
-            size: PhysicalSize::new(self.bounds.width.max(1), self.bounds.height.max(1)).into(),
+    /// Turns on ad blocking for tabs opened from now on. Network blocking needs WebView2
+    /// (Windows); hiding ad boxes works on both platforms.
+    pub fn set_filter_hooks(&mut self, hooks: FilterHooks) {
+        *self.shared.filter.borrow_mut() = Some(hooks);
+    }
+
+    fn page_url(&self, tab: TabId) -> Option<String> {
+        self.shared
+            .info
+            .borrow()
+            .get(&tab)
+            .and_then(|info| info.url.clone())
+    }
+
+    /// Hides the site's own ad boxes as soon as the page is parsed.
+    fn hide_site_ads(&self, tab: TabId) {
+        let Some(filter) = self.shared.filter.borrow().clone() else {
+            return;
+        };
+        let (Some(url), Some(webview)) = (self.page_url(tab), self.webviews.get(&tab)) else {
+            return;
+        };
+        if let Some(script) = (filter.site_script)(&url) {
+            let _ = webview.evaluate_script(&script);
+        }
+    }
+
+    /// Hides the boxes the generic rules mark as ads, from the classes and ids on the
+    /// finished page.
+    fn hide_generic_ads(&mut self, tab: TabId) {
+        let Some(filter) = self.shared.filter.borrow().clone() else {
+            return;
+        };
+        let Some(url) = self.page_url(tab) else {
+            return;
+        };
+        let shared = Rc::downgrade(&self.shared);
+        let collected = self.evaluate_script(
+            tab,
+            filter.collect_script,
+            Box::new(move |result| {
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                if let Ok(found) = result
+                    && let Some(script) = (filter.generic_script)(&url, &found)
+                {
+                    shared.css.borrow_mut().push((tab, script));
+                    shared.wake();
+                }
+            }),
+        );
+        if let Err(error) = collected {
+            log::debug!("looking for ad boxes in {tab}: {error}");
         }
     }
 
@@ -169,88 +348,82 @@ impl SystemEngine {
         self.webviews.get(&tab).ok_or(EngineError::NoSuchTab(tab))
     }
 
-    fn show_only(&self, tab: Option<TabId>) {
+    /// Shows `tab` (if the engine is visible) and hides the rest. Hidden tabs tell
+    /// WebView2 to keep their memory low, and are suspended later in [`Self::tidy`].
+    fn show_only(&mut self, tab: Option<TabId>) {
+        let now = Instant::now();
         for (id, webview) in &self.webviews {
             let show = self.visible && Some(*id) == tab;
             if let Err(error) = webview.set_visible(show) {
                 log::warn!("set_visible({show}) on {id}: {error}");
             }
+            #[cfg(windows)]
+            crate::win::set_low_memory(webview, !show);
             if show {
+                self.hidden_since.remove(id);
+                self.suspended.remove(id);
                 let _ = webview.focus();
+            } else {
+                self.hidden_since.entry(*id).or_insert(now);
             }
         }
     }
-}
 
-fn backend(error: wry::Error) -> EngineError {
-    EngineError::Backend(error.to_string())
+    /// Suspends tabs that have been hidden for a while and aren't playing sound. Call
+    /// now and then (the browser does every 30 seconds). Returns how many were suspended.
+    pub fn tidy(&mut self) -> usize {
+        let Some(after) = self.suspend_after else {
+            return 0;
+        };
+        let now = Instant::now();
+        let due: Vec<TabId> = self
+            .hidden_since
+            .iter()
+            .filter(|(tab, since)| {
+                now.duration_since(**since) >= after && !self.suspended.contains(tab)
+            })
+            .map(|(tab, _)| *tab)
+            .collect();
+        let mut count = 0;
+        for tab in due {
+            let Some(webview) = self.webviews.get(&tab) else {
+                continue;
+            };
+            #[cfg(windows)]
+            {
+                if crate::win::playing_audio(webview) == Some(true) {
+                    continue;
+                }
+                crate::win::suspend(webview, tab);
+                count += 1;
+            }
+            #[cfg(not(windows))]
+            let _ = webview;
+            self.suspended.insert(tab);
+        }
+        count
+    }
+
+    /// Takes a view made for a page's new window into the tab list and shows it.
+    fn adopt(&mut self, tab: TabId, webview: WebView) {
+        let _ = webview.set_bounds(rect(self.shared.bounds.get()));
+        self.webviews.insert(tab, webview);
+        self.order.push_and_activate(tab);
+        self.show_only(Some(tab));
+        self.events.push(EngineEvent::TabOpenedByPage(tab));
+    }
 }
 
 impl Engine for SystemEngine {
-    fn kind(&self) -> EngineKind {
-        EngineKind::System
-    }
-
     fn open_tab(&mut self, url: &Url) -> Result<TabId, EngineError> {
-        let tab = self.ids.allocate();
-        self.info.borrow_mut().insert(
-            tab,
-            TabInfo {
-                url: Some(url.to_string()),
-                ..TabInfo::default()
-            },
-        );
-
-        let load_info = self.info.clone();
-        let title_info = self.info.clone();
-        let popups = self.popups.clone();
-        let waker = self.waker.clone();
-        // Loads and title changes arrive from WebView2 without waking the shell, so wake it
-        // to let the interface catch up.
-        let load_waker = self.waker.clone();
-        let title_waker = self.waker.clone();
-        let needs_icon = self.needs_icon.clone();
-        let webview = WebViewBuilder::new()
-            .with_url(url.as_str())
-            .with_bounds(self.rect())
-            .with_visible(self.visible)
-            .with_on_page_load_handler(move |event, url| {
-                let finished = matches!(event, PageLoadEvent::Finished);
-                if let Some(info) = load_info.borrow_mut().get_mut(&tab) {
-                    info.load = Some(match event {
-                        PageLoadEvent::Started => LoadState::Started,
-                        PageLoadEvent::Finished => LoadState::Complete,
-                    });
-                    info.url = Some(url);
-                }
-                if finished {
-                    needs_icon.borrow_mut().push(tab);
-                }
-                load_waker();
-            })
-            .with_document_title_changed_handler(move |title| {
-                if let Some(info) = title_info.borrow_mut().get_mut(&tab) {
-                    info.title = Some(title);
-                }
-                title_waker();
-            })
-            // A target=_blank link or window.open: open it as a tab of ours in `pump`
-            // instead of letting WebView2 make a separate window.
-            .with_new_window_req_handler(move |url, _features| {
-                popups.borrow_mut().push(url);
-                waker();
-                NewWindowResponse::Deny
-            })
-            .build_as_child(&self.parent)
-            .map_err(backend)?;
-
-        #[cfg(windows)]
-        crate::win::watch_shortcuts(&webview, self.shortcuts.clone(), self.waker.clone());
-        #[cfg(windows)]
-        if let Some(filter) = &self.filter {
-            crate::win::block_requests(&webview, filter.block.clone());
-        }
-
+        let tab = self.shared.allocate(url.as_str());
+        let webview = match build_tab(&self.shared, tab, Some(url), self.visible) {
+            Ok(webview) => webview,
+            Err(error) => {
+                self.shared.info.borrow_mut().remove(&tab);
+                return Err(error);
+            }
+        };
         self.webviews.insert(tab, webview);
         self.order.push_and_activate(tab);
         self.show_only(Some(tab));
@@ -265,7 +438,9 @@ impl Engine for SystemEngine {
             .remove(&tab)
             .ok_or(EngineError::NoSuchTab(tab))?;
         drop(webview);
-        self.info.borrow_mut().remove(&tab);
+        self.shared.info.borrow_mut().remove(&tab);
+        self.hidden_since.remove(&tab);
+        self.suspended.remove(&tab);
         if let Some(next) = self.order.remove(tab) {
             self.show_only(Some(next));
         }
@@ -277,6 +452,9 @@ impl Engine for SystemEngine {
     }
 
     fn reload(&mut self, tab: TabId) -> Result<(), EngineError> {
+        if let Some(info) = self.shared.info.borrow_mut().get_mut(&tab) {
+            info.crashed = None;
+        }
         self.webview(tab)?.reload().map_err(backend)
     }
 
@@ -315,9 +493,11 @@ impl Engine for SystemEngine {
     }
 
     fn tab_info(&self, tab: TabId) -> Option<TabInfo> {
-        let mut info = self.info.borrow().get(&tab).cloned()?;
+        let mut info = self.shared.info.borrow().get(&tab).cloned()?;
         if let Some(webview) = self.webviews.get(&tab) {
-            if let Ok(url) = webview.url() {
+            if let Ok(url) = webview.url()
+                && !url.is_empty()
+            {
                 info.url = Some(url);
             }
             info.can_go_back = webview.can_go_back().unwrap_or(false);
@@ -327,8 +507,8 @@ impl Engine for SystemEngine {
     }
 
     fn set_bounds(&mut self, bounds: Bounds) {
-        self.bounds = bounds;
-        let rect = self.rect();
+        self.shared.bounds.set(bounds);
+        let rect = rect(bounds);
         for (id, webview) in &self.webviews {
             if let Err(error) = webview.set_bounds(rect) {
                 log::warn!("set_bounds on {id}: {error}");
@@ -351,7 +531,7 @@ impl Engine for SystemEngine {
         self.next_script += 1;
         let id = self.next_script;
         let tx = self.script_tx.clone();
-        let waker = self.waker.clone();
+        let waker = self.shared.waker.clone();
         webview
             .evaluate_script_with_callback(script, move |result| {
                 let _ = tx.send((id, result));
@@ -383,36 +563,11 @@ impl Engine for SystemEngine {
     }
 
     fn pump(&mut self) {
-        let shortcuts = std::mem::take(&mut *self.shortcuts.borrow_mut());
-        self.events
-            .extend(shortcuts.into_iter().map(EngineEvent::Shortcut));
-        let needs_icon = std::mem::take(&mut *self.needs_icon.borrow_mut());
-        for &tab in &needs_icon {
-            self.hide_ads(tab);
+        let adopted = std::mem::take(&mut *self.shared.adopted.borrow_mut());
+        for (tab, webview) in adopted {
+            self.adopt(tab, webview);
         }
-        let css = std::mem::take(&mut *self.pending_css.borrow_mut());
-        for (tab, script) in css {
-            if let Some(webview) = self.webviews.get(&tab) {
-                let _ = webview.evaluate_script(&script);
-            }
-        }
-        for tab in needs_icon {
-            let info = self.info.clone();
-            let lookup = self.evaluate_script(
-                tab,
-                FAVICON_SCRIPT,
-                Box::new(move |result| {
-                    let icon = result.ok().as_deref().and_then(usable_icon_url);
-                    if let Some(entry) = info.borrow_mut().get_mut(&tab) {
-                        entry.favicon = icon;
-                    }
-                }),
-            );
-            if let Err(error) = lookup {
-                log::debug!("looking up the icon of {tab}: {error}");
-            }
-        }
-        let popups = std::mem::take(&mut *self.popups.borrow_mut());
+        let popups = std::mem::take(&mut *self.shared.popups.borrow_mut());
         for url in popups {
             match Url::parse(&url) {
                 Ok(url) => match self.open_tab(&url) {
@@ -420,6 +575,59 @@ impl Engine for SystemEngine {
                     Err(error) => log::warn!("opening {url} for a page: {error}"),
                 },
                 Err(error) => log::warn!("page asked to open `{url}`: {error}"),
+            }
+        }
+        let closed = std::mem::take(&mut *self.shared.closed_by_page.borrow_mut());
+        for tab in closed {
+            if self.close_tab(tab).is_ok() {
+                self.events.push(EngineEvent::TabClosedByPage(tab));
+            }
+        }
+        let shortcuts = std::mem::take(&mut *self.shared.shortcuts.borrow_mut());
+        self.events
+            .extend(shortcuts.into_iter().map(EngineEvent::Shortcut));
+        let fullscreen = std::mem::take(&mut *self.shared.fullscreen.borrow_mut());
+        for (tab, on) in fullscreen {
+            // Only the page on screen may take the whole window.
+            if !on || Some(tab) == self.order.active() {
+                self.events.push(EngineEvent::Fullscreen(on));
+            }
+        }
+
+        let parsed = std::mem::take(&mut *self.shared.parsed.borrow_mut());
+        for tab in parsed {
+            self.hide_site_ads(tab);
+        }
+        let finished = std::mem::take(&mut *self.shared.finished.borrow_mut());
+        for &tab in &finished {
+            // WebKit reports no "parsed" step, so the site's rules wait for the finish.
+            #[cfg(not(windows))]
+            self.hide_site_ads(tab);
+            self.hide_generic_ads(tab);
+        }
+        let css = std::mem::take(&mut *self.shared.css.borrow_mut());
+        for (tab, script) in css {
+            if let Some(webview) = self.webviews.get(&tab) {
+                let _ = webview.evaluate_script(&script);
+            }
+        }
+        for tab in finished {
+            let shared = Rc::downgrade(&self.shared);
+            let lookup = self.evaluate_script(
+                tab,
+                FAVICON_SCRIPT,
+                Box::new(move |result| {
+                    let Some(shared) = shared.upgrade() else {
+                        return;
+                    };
+                    let icon = result.ok().as_deref().and_then(usable_icon_url);
+                    if let Some(entry) = shared.info.borrow_mut().get_mut(&tab) {
+                        entry.favicon = icon;
+                    }
+                }),
+            );
+            if let Err(error) = lookup {
+                log::debug!("looking up the icon of {tab}: {error}");
             }
         }
         while let Ok((id, result)) = self.script_rx.try_recv() {
@@ -433,4 +641,8 @@ impl Engine for SystemEngine {
             }
         }
     }
+}
+
+fn backend(error: wry::Error) -> EngineError {
+    EngineError::Backend(error.to_string())
 }

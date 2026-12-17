@@ -1,46 +1,9 @@
-//! The browser's tab list. Each tab lives in one engine at a time; this list is what the
-//! tab strip shows, in order, whichever engine draws each tab.
+//! The browser's tab list: what the tab strip shows, in order, including tabs put to sleep
+//! whose page is closed.
 
 use std::time::Instant;
 
-use engine_api::{EngineKind, TabId};
-
-/// Why a tab is in the engine it's in. Shown as a tooltip, so nobody has to guess.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Route {
-    /// Servo, the default engine.
-    #[default]
-    Default,
-    /// The site is on `sites/webview2-sites.txt`.
-    SiteList,
-    /// Someone pressed the engine button. The site list leaves the tab alone after that.
-    ByHand,
-    /// The site showed a bot check (Cloudflare) that Servo can't pass.
-    Challenge,
-}
-
-impl Route {
-    /// A sentence for the tooltip. `system` is the system webview's name ("Edge").
-    pub fn explain(self, engine: EngineKind, system: &str) -> String {
-        match (self, engine) {
-            (Self::ByHand, EngineKind::Servo) => {
-                "You moved this tab to Servo with the engine button.".to_owned()
-            }
-            (Self::ByHand, EngineKind::System) => {
-                format!("You moved this tab to {system} with the engine button.")
-            }
-            (Self::SiteList, _) => format!(
-                "This site is on the list of sites that open in {system}, \
-                 because Servo can't show it properly yet."
-            ),
-            (Self::Challenge, _) => format!(
-                "This site showed a bot check that Servo can't pass, so it moved to {system}."
-            ),
-            (Self::Default, EngineKind::Servo) => "Pages open in Servo by default.".to_owned(),
-            (Self::Default, EngineKind::System) => format!("This tab opened in {system}."),
-        }
-    }
-}
+use engine_api::TabId;
 
 /// Page zoom steps in percent, as in other browsers.
 pub const ZOOM_STEPS: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
@@ -66,12 +29,10 @@ pub fn zoom_step(zoom: u16, zoom_in: bool) -> u16 {
 /// A tab as the browser sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tab {
-    /// Stable for the tab's life, even when it moves to the other engine.
+    /// Stable for the tab's life, even across sleeping and waking.
     pub id: u64,
-    pub engine: EngineKind,
-    /// The tab's id inside its engine. Meaningless while the tab is asleep.
+    /// The tab's id inside the engine. Meaningless while the tab is asleep.
     pub engine_tab: TabId,
-    pub route: Route,
     /// Page zoom in percent.
     pub zoom: u16,
     /// When the tab was last the active one, for putting idle tabs to sleep.
@@ -79,6 +40,9 @@ pub struct Tab {
     /// The engine tab was closed to save memory; the browser keeps its address and title
     /// and reopens it when the tab is picked.
     pub asleep: bool,
+    /// The tab whose page opened this one (a sign-in popup, a link), to go back to when
+    /// this one closes.
+    pub opener: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -91,21 +55,21 @@ pub struct Tabs {
 impl Tabs {
     /// Adds a tab and makes it active. A tab a page opened goes right after the active
     /// tab; any other goes at the end.
-    pub fn add(&mut self, engine: EngineKind, engine_tab: TabId, next_to_active: bool) -> u64 {
+    pub fn add(&mut self, engine_tab: TabId, next_to_active: bool) -> u64 {
         if let Some(old) = self.active
             && let Some(tab) = self.get_mut(old)
         {
             tab.last_active = Instant::now();
         }
         self.next_id += 1;
+        let opener = if next_to_active { self.active } else { None };
         let tab = Tab {
             id: self.next_id,
-            engine,
             engine_tab,
-            route: Route::Default,
             zoom: 100,
             last_active: Instant::now(),
             asleep: false,
+            opener,
         };
         let index = match (next_to_active, self.active_index()) {
             (true, Some(active)) => active + 1,
@@ -116,17 +80,19 @@ impl Tabs {
         tab.id
     }
 
-    /// Removes a tab. If it was active, the tab to its right (or else its left) becomes
-    /// active.
+    /// Removes a tab. If it was active, the tab that opened it becomes active if it's
+    /// still open, or else the tab to its right (or else its left).
     pub fn remove(&mut self, id: u64) -> Option<Tab> {
         let index = self.tabs.iter().position(|tab| tab.id == id)?;
         let tab = self.tabs.remove(index);
         if self.active == Some(id) {
-            self.active = self
-                .tabs
-                .get(index)
-                .or_else(|| self.tabs.last())
-                .map(|tab| tab.id);
+            let opener = tab.opener.filter(|opener| self.get(*opener).is_some());
+            self.active = opener.or_else(|| {
+                self.tabs
+                    .get(index)
+                    .or_else(|| self.tabs.last())
+                    .map(|tab| tab.id)
+            });
         }
         Some(tab)
     }
@@ -140,10 +106,10 @@ impl Tabs {
     }
 
     /// The browser tab behind an engine's tab.
-    pub fn find(&self, engine: EngineKind, engine_tab: TabId) -> Option<u64> {
+    pub fn find(&self, engine_tab: TabId) -> Option<u64> {
         self.tabs
             .iter()
-            .find(|tab| !tab.asleep && tab.engine == engine && tab.engine_tab == engine_tab)
+            .find(|tab| !tab.asleep && tab.engine_tab == engine_tab)
             .map(|tab| tab.id)
     }
 
@@ -202,8 +168,6 @@ impl Tabs {
 mod tests {
     use super::*;
 
-    const S: EngineKind = EngineKind::Servo;
-
     fn ids(tabs: &Tabs) -> Vec<u64> {
         tabs.iter().map(|tab| tab.id).collect()
     }
@@ -211,20 +175,32 @@ mod tests {
     #[test]
     fn page_opened_tabs_go_next_to_the_active_one() {
         let mut tabs = Tabs::default();
-        let a = tabs.add(S, TabId(1), false);
-        let b = tabs.add(S, TabId(2), false);
+        let a = tabs.add(TabId(1), false);
+        let b = tabs.add(TabId(2), false);
         tabs.set_active(a);
-        let c = tabs.add(S, TabId(3), true);
+        let c = tabs.add(TabId(3), true);
         assert_eq!(ids(&tabs), vec![a, c, b]);
         assert_eq!(tabs.active().map(|t| t.id), Some(c));
     }
 
     #[test]
+    fn closing_a_popup_goes_back_to_the_tab_that_opened_it() {
+        let mut tabs = Tabs::default();
+        let a = tabs.add(TabId(1), false);
+        let b = tabs.add(TabId(2), false);
+        tabs.set_active(a);
+        let popup = tabs.add(TabId(3), true);
+        assert_eq!(ids(&tabs), vec![a, popup, b]);
+        tabs.remove(popup);
+        assert_eq!(tabs.active().map(|t| t.id), Some(a));
+    }
+
+    #[test]
     fn closing_the_active_tab_picks_the_right_then_the_left() {
         let mut tabs = Tabs::default();
-        let a = tabs.add(S, TabId(1), false);
-        let b = tabs.add(S, TabId(2), false);
-        let c = tabs.add(S, TabId(3), false);
+        let a = tabs.add(TabId(1), false);
+        let b = tabs.add(TabId(2), false);
+        let c = tabs.add(TabId(3), false);
         tabs.set_active(b);
         tabs.remove(b);
         assert_eq!(tabs.active().map(|t| t.id), Some(c));
@@ -237,8 +213,8 @@ mod tests {
     #[test]
     fn neighbour_wraps_around() {
         let mut tabs = Tabs::default();
-        let a = tabs.add(S, TabId(1), false);
-        let b = tabs.add(S, TabId(2), false);
+        let a = tabs.add(TabId(1), false);
+        let b = tabs.add(TabId(2), false);
         assert_eq!(tabs.neighbour(1), Some(a));
         assert_eq!(tabs.neighbour(-1), Some(a));
         tabs.set_active(a);
@@ -248,9 +224,9 @@ mod tests {
     #[test]
     fn find_maps_engine_tabs_back() {
         let mut tabs = Tabs::default();
-        let a = tabs.add(EngineKind::System, TabId(7), false);
-        assert_eq!(tabs.find(EngineKind::System, TabId(7)), Some(a));
-        assert_eq!(tabs.find(S, TabId(7)), None);
+        let a = tabs.add(TabId(7), false);
+        assert_eq!(tabs.find(TabId(7)), Some(a));
+        assert_eq!(tabs.find(TabId(8)), None);
     }
 
     #[test]
@@ -267,8 +243,8 @@ mod tests {
     #[test]
     fn sleeping_tabs_are_not_found_by_engine_id() {
         let mut tabs = Tabs::default();
-        let a = tabs.add(S, TabId(1), false);
+        let a = tabs.add(TabId(1), false);
         tabs.get_mut(a).unwrap().asleep = true;
-        assert_eq!(tabs.find(S, TabId(1)), None);
+        assert_eq!(tabs.find(TabId(1)), None);
     }
 }

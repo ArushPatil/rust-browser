@@ -4,7 +4,7 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use engine_api::{Bounds, Engine, EngineError, EngineKind, ScriptCallback, TabId, TabInfo, Url};
+use engine_api::{Bounds, Engine, EngineError, ScriptCallback, TabId, TabInfo, Url};
 use raw_window_handle::RawWindowHandle;
 
 /// Wakes the shell's event loop.
@@ -31,18 +31,21 @@ impl SystemEngine {
         _parent: RawWindowHandle,
         _bounds: Bounds,
         _waker: Waker,
+        _chrome: &ChromeView,
     ) -> Result<Self, EngineError> {
         Err(UNSUPPORTED)
     }
 
     /// Does nothing on this platform.
     pub fn set_filter_hooks(&mut self, _hooks: engine_api::FilterHooks) {}
+
+    /// Never runs on this platform.
+    pub fn tidy(&mut self) -> usize {
+        match self.never {}
+    }
 }
 
 impl Engine for SystemEngine {
-    fn kind(&self) -> EngineKind {
-        EngineKind::System
-    }
     fn open_tab(&mut self, _url: &Url) -> Result<TabId, EngineError> {
         match self.never {}
     }
@@ -118,6 +121,10 @@ impl ChromeView {
     }
 
     pub fn focus(&self) {
+        match self.never {}
+    }
+
+    pub fn set_visible(&self, _visible: bool) {
         match self.never {}
     }
 }

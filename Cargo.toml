@@ -2,9 +2,7 @@
 resolver = "3"
 members = [
     "apps/browser",
-    "apps/spike",
     "crates/engine-api",
-    "crates/engine-servo",
     "crates/content-filter",
     "crates/engine-system",
     "crates/platform",
@@ -19,23 +17,13 @@ publish = false
 [workspace.dependencies]
 content-filter = { path = "crates/content-filter" }
 engine-api = { path = "crates/engine-api" }
-engine-servo = { path = "crates/engine-servo" }
 engine-system = { path = "crates/engine-system" }
 platform = { path = "crates/platform" }
 
-# Servo is pinned to one exact version. Read its source before changing how we embed it:
-# ~/.cargo/registry/src/*/servo-0.9.0/ (start with examples/winit_minimal.rs, webview.rs,
-# webview_delegate.rs). Upgrading is a deliberate step, never a side effect of `cargo update`.
-servo = { version = "=0.9.0", default-features = false }
-
 anyhow = "1"
-dpi = "0.1"
-euclid = "0.22"
 env_logger = "0.11"
-keyboard-types = "0.8"
 log = "0.4"
 raw-window-handle = "0.6"
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -51,12 +39,14 @@ unsafe_op_in_unsafe_fn = "warn"
 all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "warn"
 
-# Our own crates build without optimisation so the shell recompiles in seconds.
-# Every dependency (Servo above all) is optimised once and then cached by cargo,
-# because an unoptimised Servo is too slow to judge.
+# Dependencies are optimised once and cached, so the debug build is still quick to use.
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
 
+# The build people download: small and fast.
 [profile.release]
-debug = "line-tables-only"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

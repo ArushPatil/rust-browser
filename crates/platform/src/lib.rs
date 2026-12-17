@@ -52,7 +52,7 @@ pub fn snapshot_process_tree() -> Result<MemorySnapshot, String> {
     }
 }
 
-/// Linux, for testing on build machines: our own process only (Servo runs in-process).
+/// Linux, for testing on build machines: our own process only.
 /// `private_bytes` is resident anonymous memory, the closest match to Private Bytes.
 #[cfg(target_os = "linux")]
 fn linux_snapshot() -> Result<MemorySnapshot, String> {
@@ -79,22 +79,6 @@ fn linux_snapshot() -> Result<MemorySnapshot, String> {
         processes: vec![process],
         system_commit_bytes: 0,
     })
-}
-
-/// Gives keyboard focus to a child window (Servo's area) inside our main window.
-///
-/// Returns false where this isn't implemented; the caller then uses its window toolkit's
-/// own focus call, which works for child windows on macOS but not on Windows.
-pub fn focus_child_window(window: raw_window_handle::RawWindowHandle) -> bool {
-    #[cfg(windows)]
-    {
-        windows_impl::focus_child_window(window)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = window;
-        false
-    }
 }
 
 /// How full the computer's physical memory is, in percent (0 to 100), or `None` where
@@ -142,6 +126,29 @@ pub fn release_free_memory() {
             malloc_trim(0);
         }
     }
+}
+
+/// Where the browser keeps its profile and log: `%LOCALAPPDATA%\RustBrowser` on
+/// Windows, `~/Library/Application Support/RustBrowser` on macOS,
+/// `$XDG_DATA_HOME/rust-browser` (or `~/.local/share/rust-browser`) elsewhere.
+pub fn data_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let env = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let dir = if cfg!(windows) {
+        env("LOCALAPPDATA")?.join("RustBrowser")
+    } else if cfg!(target_os = "macos") {
+        env("HOME")?.join("Library/Application Support/RustBrowser")
+    } else {
+        env("XDG_DATA_HOME")
+            .or_else(|| env("HOME").map(|home| home.join(".local/share")))?
+            .join("rust-browser")
+    };
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 /// The folder for the browser's caches (HTTP cache, ad block lists), created if needed.

@@ -6,10 +6,9 @@
 
 use engine_api::{Bounds, EngineError};
 use raw_window_handle::RawWindowHandle;
-use wry::dpi::{PhysicalPosition, PhysicalSize};
-use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
-use crate::imp::Parent;
+use crate::imp::{Parent, rect};
 
 /// Called on the UI thread with each message the interface page posts.
 pub type MessageHandler = Box<dyn Fn(String)>;
@@ -17,13 +16,16 @@ pub type MessageHandler = Box<dyn Fn(String)>;
 /// The browser interface's webview.
 pub struct ChromeView {
     webview: WebView,
+    /// Where WebView2 keeps cookies, logins and its cache. Held for the view's lifetime.
+    _context: WebContext,
 }
 
-fn rect(bounds: Bounds) -> Rect {
-    Rect {
-        position: PhysicalPosition::new(bounds.x, bounds.y).into(),
-        size: PhysicalSize::new(bounds.width.max(1), bounds.height.max(1)).into(),
-    }
+/// Where WebView2 keeps the browser's profile: `%LOCALAPPDATA%\RustBrowser\WebView2`
+/// on Windows. (WKWebView on macOS uses the system's own store.)
+fn profile_dir() -> Option<std::path::PathBuf> {
+    let dir = platform::data_dir()?.join("WebView2");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 impl ChromeView {
@@ -40,7 +42,8 @@ impl ChromeView {
         on_message: MessageHandler,
     ) -> Result<Self, EngineError> {
         let parent = Parent(parent);
-        let webview = WebViewBuilder::new()
+        let mut context = WebContext::new(profile_dir());
+        let webview = WebViewBuilder::new_with_web_context(&mut context)
             .with_html(html)
             .with_bounds(rect(bounds))
             .with_ipc_handler(move |request| on_message(request.into_body()))
@@ -58,7 +61,25 @@ impl ChromeView {
             .with_devtools(cfg!(debug_assertions))
             .build_as_child(&parent)
             .map_err(|error| EngineError::Backend(error.to_string()))?;
-        Ok(Self { webview })
+        Ok(Self {
+            webview,
+            _context: context,
+        })
+    }
+
+    /// The WebView2 environment this view started. Every tab uses it too, so the whole
+    /// browser runs in one WebView2 browser process with one profile.
+    #[cfg(windows)]
+    pub(crate) fn environment(
+        &self,
+    ) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment {
+        use wry::WebViewExtWindows;
+        self.webview.environment()
+    }
+
+    /// Shows or hides the interface (hidden while a page is full screen).
+    pub fn set_visible(&self, visible: bool) {
+        let _ = self.webview.set_visible(visible);
     }
 
     /// Moves or resizes the view, in physical pixels of the parent's client area.

@@ -129,21 +129,6 @@ pub(crate) fn snapshot_process_tree() -> Result<MemorySnapshot, String> {
     })
 }
 
-/// Windows only moves keyboard focus to a child window on request, so clicking Servo's
-/// area has to call `SetFocus` itself.
-pub(crate) fn focus_child_window(window: raw_window_handle::RawWindowHandle) -> bool {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-
-    let raw_window_handle::RawWindowHandle::Win32(handle) = window else {
-        return false;
-    };
-    let hwnd = HWND(handle.hwnd.get() as *mut core::ffi::c_void);
-    // SAFETY: SetFocus accepts any HWND value and fails cleanly for one that isn't a
-    // window of this thread; the handle comes from a live winit window.
-    unsafe { SetFocus(Some(hwnd)) }.is_ok()
-}
-
 pub(crate) fn memory_load_percent() -> Option<u32> {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status = MEMORYSTATUSEX {

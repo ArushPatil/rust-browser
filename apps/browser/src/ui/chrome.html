@@ -20,8 +20,6 @@
     --hover: rgba(0, 0, 0, .06);
     --press: rgba(0, 0, 0, .10);
     --accent: #0b6bcb;
-    --servo: #e5622e;
-    --system: #2f7de1;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -72,12 +70,8 @@
                display: grid; place-items: center; }
   .tab .mark img { width: 16px; height: 16px; border-radius: 3px; display: block; }
   .tab .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-  .tab .dot.servo, .tab .badge.servo { background: var(--servo); }
-  .tab .dot.system, .tab .badge.system { background: var(--system); }
-  /* The engine shows as a small dot on the site's icon. */
-  .tab .badge { position: absolute; right: -2px; bottom: -2px; width: 7px; height: 7px;
-                border-radius: 50%; box-shadow: 0 0 0 1.5px var(--strip); }
-  .tab.active .badge { box-shadow: 0 0 0 1.5px var(--tab-active); }
+  /* A site with no icon gets a plain dot. */
+  .tab .dot { background: var(--muted); opacity: .6; }
   .tab.asleep .title, .tab.asleep .mark { opacity: .55; }
   .tab .spin {
     width: 12px; height: 12px; flex: none; border-radius: 50%;
@@ -125,21 +119,12 @@
   #address:hover { border-color: var(--line); }
   #address:focus { background: var(--field-focus); border-color: var(--accent); }
   #address::placeholder { color: var(--muted); }
-  #engine {
-    height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 12px;
-    border-radius: 15px; border: 1px solid var(--line); color: var(--muted); font-weight: 500;
-  }
-  #engine:hover { background: var(--hover); color: var(--text); }
-  #engine:active { background: var(--press); }
-  #engine .dot { width: 8px; height: 8px; border-radius: 50%; }
   #zoom {
     height: 28px; padding: 0 10px; margin-right: 4px; border-radius: 14px; color: var(--muted);
     font-weight: 500; border: 1px solid var(--line);
   }
   #zoom:hover { background: var(--hover); color: var(--text); }
   #zoom[hidden] { display: none; }
-  #engine.servo .dot { background: var(--servo); }
-  #engine.system .dot { background: var(--system); }
 </style>
 </head>
 <body>
@@ -162,16 +147,13 @@
     <input id="address" spellcheck="false" autocomplete="off"
            placeholder="Search or type a web address">
     <button id="zoom" title="Reset zoom (Ctrl+0)" hidden>100%</button>
-    <button id="engine" class="servo" title="">
-      <span class="dot"></span><span id="engine-name">Servo</span>
-    </button>
   </div>
 <script>
 "use strict";
 (() => {
   const send = (message) => window.ipc.postMessage(JSON.stringify(message));
   const $ = (id) => document.getElementById(id);
-  const tabsEl = $("tabs"), address = $("address"), engineBtn = $("engine");
+  const tabsEl = $("tabs"), address = $("address");
   let state = null;
   let editing = false;
   // The tab the address bar last showed, and whether it was emptied for a new tab.
@@ -180,11 +162,11 @@
 
   const closeIcon = '<svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg>';
 
-  // The tab's mark: a spinner while loading, else the site's icon with a small engine dot,
-  // else just the engine dot. Rebuilt only when it changes, so icons don't flicker.
+  // The tab's mark: a spinner while loading, else the site's icon, else a plain dot.
+  // Rebuilt only when it changes, so icons don't flicker.
   function setMark(mark, tab) {
     const icon = tab.loading ? null : (tab.favicon || null);
-    const key = tab.loading ? "spin" : (icon ? "icon " + tab.engine + " " + icon : "dot " + tab.engine);
+    const key = tab.loading ? "spin" : (icon ? "icon " + icon : "dot");
     if (mark.dataset.key === key) return;
     mark.dataset.key = key;
     mark.textContent = "";
@@ -193,22 +175,20 @@
       return;
     }
     if (!icon) {
-      mark.className = "dot " + tab.engine;
+      mark.className = "dot";
       return;
     }
     mark.className = "mark";
     const img = document.createElement("img");
     img.alt = "";
     img.referrerPolicy = "no-referrer";
-    // A missing or broken icon falls back to the engine dot.
+    // A missing or broken icon falls back to the dot.
     img.addEventListener("error", () => {
-      mark.className = "dot " + tab.engine;
+      mark.className = "dot";
       mark.textContent = "";
     });
     img.src = icon;
-    const badge = document.createElement("span");
-    badge.className = "badge " + tab.engine;
-    mark.append(img, badge);
+    mark.append(img);
   }
 
   function renderTabs() {
@@ -247,9 +227,9 @@
       setMark(mark, tab);
       title.textContent = tab.title;
       title.classList.toggle("crashed", tab.crashed);
-      el.title = tab.title + "\n" + (tab.asleep
-        ? "Asleep to save memory. Click to reopen it."
-        : tab.reason);
+      el.title = tab.asleep
+        ? tab.title + "\nAsleep to save memory. Click to reopen it."
+        : tab.title;
       el.classList.toggle("active", tab.active);
       el.classList.toggle("asleep", tab.asleep);
       el.setAttribute("aria-selected", tab.active ? "true" : "false");
@@ -277,12 +257,6 @@
     } else if (!editing) {
       address.value = state.address;
     }
-    const system = state.engine === "system";
-    engineBtn.className = state.engine;
-    $("engine-name").textContent = system ? state.systemName : "Servo";
-    engineBtn.title = (state.engineReason ? state.engineReason + "\n" : "") + (system
-      ? `Click to try this page in Servo.`
-      : `Click to show this page with ${state.systemName} instead.`);
     const zoom = $("zoom");
     zoom.hidden = state.zoom === 100;
     zoom.textContent = state.zoom + "%";
@@ -333,14 +307,13 @@
   $("back").addEventListener("click", () => send({ cmd: "back" }));
   $("forward").addEventListener("click", () => send({ cmd: "forward" }));
   $("reload").addEventListener("click", () => send({ cmd: "reload" }));
-  engineBtn.addEventListener("click", () => send({ cmd: "switch_engine" }));
   $("zoom").addEventListener("click", () => send({ cmd: "zoom_reset" }));
   // Double-click on empty tab strip space opens a tab, as in other browsers.
   $("strip").addEventListener("dblclick", (e) => {
     if (e.target === $("strip") || e.target === tabsEl) send({ cmd: "new_tab" });
   });
 
-  // Shortcuts while the interface has focus. Servo's area handles the same keys itself.
+  // Shortcuts while the interface has focus. Pages report the same keys to the browser.
   document.addEventListener("keydown", (e) => {
     const ctrl = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();

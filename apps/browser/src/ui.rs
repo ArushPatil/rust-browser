@@ -35,8 +35,6 @@ pub enum Command {
     Back,
     Forward,
     Reload,
-    /// Move the active tab to the other engine.
-    SwitchEngine,
     /// Give keyboard focus back to the page (Escape in the address bar).
     FocusPage,
     /// Put keyboard focus in the address bar (Ctrl+L from a page).
@@ -85,15 +83,12 @@ pub struct TabView {
     pub id: u64,
     pub title: String,
     pub loading: bool,
-    pub engine: &'static str,
     pub active: bool,
     pub crashed: bool,
     /// The site's icon as an image URL, when the engine found one.
     pub favicon: Option<String>,
     /// Closed to save memory; it reopens when someone picks it.
     pub asleep: bool,
-    /// Why the tab is in its engine, for the tooltip on its engine dot.
-    pub reason: String,
 }
 
 /// Everything the interface shows. Sent whole whenever any of it changes.
@@ -106,12 +101,6 @@ pub struct State {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub loading: bool,
-    /// "servo" or "system".
-    pub engine: &'static str,
-    /// What the system webview is called on this OS, for the engine button.
-    pub system_name: &'static str,
-    /// Why the active tab is in its engine, for the engine button's tooltip.
-    pub engine_reason: String,
     /// The active tab's id, so the interface can tell when the tab changes.
     pub active_id: u64,
     /// The active tab's zoom in percent; 100 hides the zoom button.
@@ -125,9 +114,6 @@ impl State {
         format!("window.ui && window.ui.update({json});")
     }
 }
-
-/// What the system webview is called where we run.
-pub const SYSTEM_NAME: &str = if cfg!(windows) { "Edge" } else { "WebKit" };
 
 /// The page a new tab opens on: a search box. A `data:` URL so it needs no files.
 pub fn new_tab_url() -> engine_api::Url {
@@ -158,7 +144,7 @@ form{width:min(560px,86%)}
 input{width:100%;box-sizing:border-box;padding:14px 20px;font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);border-radius:24px;outline:none}
 input:focus{border-color:var(--accent)}
 p{opacity:.6;font-size:13px;margin-top:14px}
-</style></head><body><main><h1>Rust Browser</h1><form action="https://duckduckgo.com/html/" method="get"><input name="q" placeholder="Search DuckDuckGo" autocomplete="off"></form><p>Pages open in Servo. Sites that need it open in the system engine.</p></main></body></html>"#;
+</style></head><body><main><h1>Rust Browser</h1><form action="https://duckduckgo.com/" method="get"><input name="q" placeholder="Search DuckDuckGo" autocomplete="off"></form></main></body></html>"#;
 
 #[cfg(test)]
 mod tests {
@@ -199,20 +185,15 @@ mod tests {
                 id: 1,
                 title: "</script><b>\"hi\"".into(),
                 loading: false,
-                engine: "servo",
                 active: true,
                 crashed: false,
                 favicon: None,
                 asleep: false,
-                reason: String::new(),
             }],
             address: String::new(),
             can_go_back: false,
             can_go_forward: false,
             loading: false,
-            engine: "servo",
-            system_name: SYSTEM_NAME,
-            engine_reason: String::new(),
             active_id: 1,
             zoom: 100,
         };

@@ -1,141 +1,87 @@
 # NEXT
 
-Last updated: 2026-12-17 (UTC), round 2 of fixes on branch `browser-ui` (from
-`handoff/tests-2026-12-17`).
+Last updated: 2026-12-17 (UTC), round 4 on branch `browser-ui`: Servo removed, the browser
+now runs only on the system webview (Edge's WebView2 on Windows, WebKit on macOS).
 
-## Round 2: memory, CPU, ad blocking and the bugs from the tests
+## Why Servo is gone
 
-Memory (measured in the cloud with 8 tabs of a heavy local page, Linux, Servo):
-- Cause 1: Servo keeps the last 20 pages of every tab alive for Back (back-forward cache).
-  Now 1 (`RUST_BROWSER_HISTORY_PAGES`). Back to older pages reloads them.
-- Cause 2: Servo's in-memory web cache holds 5000 items shared by all tabs and is never
-  emptied when tabs close (449 MB in the test). Now 150 items
-  (`RUST_BROWSER_HTTP_CACHE_ENTRIES`), with a disk cache in the cache folder.
-- Cause 3: freed memory stayed with the allocator. After a tab closes or sleeps the shell
-  now empties the memory cache and hands free heap back to the OS (HeapCompact on
-  Windows, malloc_trim on Linux), 3 s and 20 s later. Takes about 90 ms.
-- Result after closing 7 of 8 tabs: 1421 MB before, 581 MB now.
-- Idle tabs sleep after 15 minutes, sooner when the system is above 85% memory use
-  (`RUST_BROWSER_SLEEP_MINUTES`, 0 turns it off). A sleeping tab shows dimmed and reloads
-  when clicked.
+Arush tried the Servo build on Windows and found it buggy and heavy on memory and CPU
+(handoff/BUGS.md, handoff/QOL.md on `handoff/tests-2026-12-17`). Most of those bugs were
+Servo's own: icons drawn as squares (no CSS `mask-image`), SVG errors, no `<video>`, private
+memory growing to 7 GB, and only 37% of memory returned after closing tabs (WebView2: 86%).
+WebView2 is also what banks and other enterprise sites are tested against, it follows the
+machine's certificates and group policies, and Microsoft keeps it patched. So the shell
+stays Rust and Edge draws the pages. `apps/spike` and `crates/engine-servo` are deleted;
+they are in git history (commit 71aedab and earlier) if ever needed.
 
-CPU:
-- Servo's area redraws at most 60 times a second (was up to 240 in the test).
-- Background tabs no longer trigger window redraws.
-- A minimized or covered window hides Servo's pages, so Servo stops animating them.
-- Measured: a static page uses 0% CPU. A page with one CSS spinner used about 78% of a
-  core in the cloud, but that machine draws with a software GPU; check on Windows.
+## How the browser saves memory and CPU now
 
-Ad blocking (`crates/content-filter`, Brave's adblock-rust 0.13.7):
-- EasyList and EasyPrivacy download from easylist.to in the background on first run and
-  every 4 days, and are saved ready-built in the cache folder. Nothing is blocked until
-  the first download finishes.
-- Servo: ad and tracker requests are cancelled before they are fetched. WebView2: they
-  get an empty 403. WKWebView (macOS): no network blocking yet, only hiding.
-- Hiding: each page gets the site's own hiding rules as it loads, then the generic rules
-  for the classes and ids on the page, plus blocked images and frames, as
-  `display: none !important`, so the page closes up around them.
-- `RUST_BROWSER_ADBLOCK=0` turns it off; `RUST_BROWSER_FILTER_LISTS=a.txt,b.txt` uses
-  local lists instead.
-- Not yet: ads that scripts add after the page finished loading are only blocked at the
-  network, not hidden; scriptlets and procedural filters (`:has-text`) are skipped.
+- One WebView2 environment for the whole window: the toolbar and every tab share one
+  browser process and its GPU, network and renderer processes, instead of each tab
+  starting its own. The profile lives in the data folder (`%LOCALAPPDATA%\RustBrowser\WebView2`).
+- A tab you switch away from is hidden and told to use little memory (WebView2's low
+  memory target), so its renderer trims caches straight away.
+- After 2 minutes hidden it is suspended: its scripts and timers stop and it uses no CPU
+  (`RUST_BROWSER_SUSPEND_SECONDS`). Tabs playing audio are left alone. Showing the tab
+  resumes it instantly, with the page as it was.
+- After 30 minutes unused the tab's page is closed and its processes exit
+  (`RUST_BROWSER_SLEEP_MINUTES`, 0 turns it off; 2 minutes when the machine is above 85%
+  memory use). The tab stays in the strip, dimmed, and reloads when picked.
+- Closing a tab closes its WebView2 controller, so its renderer process exits.
+- Minimizing or covering the window hides the page, so nothing is drawn or animated.
+- Every 5 minutes the log gets a `Memory:` line with the total private memory and working
+  set of the browser and all its WebView2 processes, and the tab count.
+- Release build: thin LTO, one codegen unit, symbols stripped, panic=abort. The Windows
+  release build opens no console window and logs to `%LOCALAPPDATA%\RustBrowser\browser.log`.
 
-Bugs from `handoff/BUGS.md` and the test notes:
-- Address bar now shows the new tab's address on every tab switch.
-- Clicking the address bar while the page has the keyboard now moves the keyboard there
-  first (typing went to the page before).
-- The finished page is drawn as soon as Servo reports it loaded (the 15 s late repaint).
-- Logs: `Navigation started: URL` and `Page finished in N s, M ad and tracker requests
-  blocked: URL`. Noisy Servo log targets are turned down.
-- Zoom: Ctrl+= / Ctrl+- / Ctrl+0, with a zoom button in the toolbar when not at 100%.
-- Ctrl+PageUp/PageDown switch tabs. Shortcuts typed inside WebView2 pages now work.
-- Tab icons (favicons) in both engines.
-- Sites that show a Cloudflare check in Servo move to the system webview, and the host is
-  remembered for the session. weather.com is on the site list.
-- The engine button's tooltip says why a tab uses its engine.
+## What else changed in round 4
 
-Right-click menu (done in round 3): pages now get a native menu (muda) on Windows and Mac
-with Back, Forward, Reload, Cut, Copy, Paste, Select all, and on links Open link in new tab
-and Copy link address, plus Open link / this page in the other engine. Servo builds the
-item list and carries out the action; the shell only draws it (`engine-servo` PageMenu,
-`apps/browser/src/menu.rs`). Single-choice `<select>` dropdowns open through the same menu.
-Multi-select lists and date/color pickers still do nothing.
+- Sign-in pop-ups (Google, Microsoft, bank logins) open as real tabs that keep their link
+  to the page that opened them, so `window.opener` works and the login can finish. Closing
+  that tab goes back to the tab that opened it.
+- A page calling `window.close()` closes its tab.
+- Full screen video: the page gets the whole window and the toolbar hides; Esc, switching
+  or closing tabs leaves full screen.
+- A crashed or hung page shows "Page crashed, press reload" on its tab.
+- Right-click menu, Ctrl+F find, printing (Ctrl+P) and downloads are WebView2's own, as
+  in Edge. The muda menu from round 3 is gone.
+- Ad blocking: unchanged rules (Brave's adblock-rust, EasyList + EasyPrivacy). WebView2
+  requests are blocked before they go out; the site's hiding rules now apply as soon as
+  the page is parsed (DOMContentLoaded), so ads don't flash in first.
+- The filter lists download through the system TLS stack (SChannel on Windows,
+  Security.framework on macOS), so a company's own certificates are trusted. This also
+  removes aws-lc and the NASM/clang build needs; the browser builds with plain MSVC.
+- Searches use DuckDuckGo's normal site (the HTML-only one was for Servo).
+- Removed: the engine button, engine dots, `sites/webview2-sites.txt`, the LLVM step and
+  the 15 to 40 minute Servo build. A clean build now takes a few minutes.
 
-Still open:
-- Ctrl+F: Servo 0.9 has no find-in-page API.
-- `mask-image` icons show as squares: Servo's layout has no CSS masking yet.
-- Clicking an ad's close button navigated away: ads that are hidden can't be clicked, so
-  check whether it still happens with blocking on.
-- Amazon and GitHub tab mismatch from BUGS.md: not reproduced here (no internet in the
-  cloud); needs a log from Windows with the new navigation lines.
+## Checked so far
 
+- Linux: `cargo test`, `cargo clippy --all-targets -D warnings`, `cargo fmt` pass.
+- Windows target (`x86_64-pc-windows-msvc`), cross-checked from Linux: clippy passes for
+  the whole workspace. CI builds and tests on real Windows and macOS.
+- Not run yet on a real Windows desktop. Nothing in this round has been seen on screen.
 
-## Step 2: the browser (branch `browser-ui`)
+## What to test on Windows
 
-`apps/browser` is a browser to use day to day: tab strip, address bar that also searches
-(DuckDuckGo), back/forward/reload, new tab page, keyboard shortcuts, and a button that
-reopens the tab in the other engine. Servo is the default; hosts in
-`sites/webview2-sites.txt` (from the sites test: YouTube, Spotify, Figma, Netflix, Stack
-Overflow, plus partial ones and Google/WhatsApp/Teams/Outlook/Discord sign-in heavy sites)
-open in the system webview. Pop-ups and `target=_blank` links open as tabs in both engines.
-
-Servo fixes from the side-by-side feedback:
-- Dark mode: Servo now gets the OS theme (`prefers-color-scheme`) at start, on every page
-  load, and when Windows switches theme.
-- Smooth scrolling: wheel notches become 100 px (times the display scale) eased over about
-  45 ms, instead of a jump.
-- Cursor: Servo's cursor changes (hand over links, text beam) now reach the window.
-
-Verified in the cloud (Linux): everything builds, `cargo test`, `cargo clippy -D warnings`
-and `cargo fmt` pass; `engine-system` and `platform` lint clean for
-`x86_64-pc-windows-msvc`. The toolbar page was rendered and looked right in light and dark.
-Not verified: running the browser itself, which needs Windows or macOS.
-
-Known gaps:
-- Shortcuts (Ctrl+T etc.) don't work while a WebView2 page has keyboard focus; click the
-  toolbar first.
-- No stop button, downloads, bookmarks, history or session restore yet.
-- Servo gives back only about 37% of closed tabs' memory (step 1); tab sleeping is step 3.
-
-## Where things stand
-
-Step 1 (validation spike) code is written and pushed. Nothing has been measured on Windows
-yet.
-
-Verified in the cloud session (Linux, software OpenGL):
-- Servo 0.9.0 builds and embeds: it opens a window, loads pages, reports load status,
-  runs the script probe and takes screenshots (`spike sites` end to end).
-- The memory test runs through all its stages (numbers are Windows-only by design).
-- `engine-system` and `platform` compile for `x86_64-pc-windows-msvc` with no warnings.
-- `cargo test` and `cargo clippy` pass.
-
-CI (GitHub Actions):
-- macOS: build, tests and clippy pass; the `spike-macos` artifact is uploaded.
-- Windows: the first run on `windows-latest` failed after 47 minutes in `mozangle`'s
-  bindgen step. That image now has Visual Studio 2026, whose C++ headers need Clang 22+,
-  newer than the runner's LLVM. Our own Windows crates (engine-system, platform) compiled
-  fine there. CI now uses `windows-2022` (Visual Studio 2022).
-- Windows on `windows-2022`: build, tests and clippy pass (run 49914609756, 43 minutes
-  from a cold cache); the `spike-windows` artifact is uploaded. Later runs reuse the cache.
-
-Not verified yet:
-- Anything involving WebView2 at runtime: side-by-side layout, F1/F2 z-order checks,
-  WebView2 memory.
-- Real sites: the cloud machine couldn't reach the internet from Servo.
+1. Download `browser-windows` from the latest Actions run on `browser-ui` and run
+   `browser.exe`.
+2. Everyday sites, a bank or company sign-in, YouTube full screen, a Google sign-in pop-up.
+3. Memory: open 10 tabs, note Task Manager's "Rust Browser" group (or the `Memory:` log
+   lines), close 9, wait a minute, note again. Then leave 10 tabs open for 5 minutes and
+   check that background tabs show as suspended in Task Manager's Efficiency column.
+4. Idle CPU with a few tabs open and the window minimized: should be near 0%.
 
 ## Next steps
 
-1. Try the browser on Windows (`browser-windows` artifact from the latest Actions run on
-   `browser-ui`, or `cargo run -p browser --release`) and record what works, what breaks
-   and anything that feels worse than Edge. SETUP.md lists what to check.
-2. Fix what that turns up, then merge `browser-ui` into `main`.
-3. Step 1 leftovers, recorded below when done:
-   - Side by side: flicker, blank frames, z-order with F1 (swap) and F2 (overlap).
-   - Check the 7 sites whose screenshots timed out, at full size.
-   - Rerun `memory --engine servo --settle 30` to see whether Servo's figure keeps falling.
-4. Step 3: tab sleeping (`Engine::suspend_tab` / `resume_tab`) for background Servo tabs.
+1. Fix what the Windows test turns up, then merge `browser-ui` into `main`.
+2. Downloads list and history in the toolbar (WebView2 does the downloads already).
+3. Settings page instead of environment variables; per-site permissions.
+4. Enterprise: read WebView2 policies, an MSI installer, auto-update.
 
-## Windows results (laptop, release build, one run each)
+## Step 1 results (Servo vs WebView2, kept for the record)
+
+### Windows results (laptop, release build, one run each)
 
 Memory test, `--release`, default `--settle` (10 s). Files in `spike-results/`.
 
@@ -148,24 +94,10 @@ Memory test, `--release`, default `--settle` (10 s). Files in `spike-results/`.
 - Single runs. The JSON shows all 10 sites loaded `complete` in both runs. Rerun with `--settle 30` to see whether the Servo figure falls.
 - Side-by-side checks (F1/F2): not run yet.
 
-## Windows sites test (release, 30 sites)
+### Windows sites test (Servo) (release, 30 sites)
 
 Results in `spike-results/sites-1797494600.csv` and `.json`; screenshots in `spike-results/screens-1797494600/`; thumbnail sheet `spike-results/contact-sheet.png`.
 
 - Outcome: all 30 reported `complete`, but 7 screenshots timed out (BBC, Guardian, Reuters, CodePen, IKEA India, Reddit, Netflix). `complete` alone does not mean the page worked.
 - `looks_right` (suggested from thumbnails, to be checked at full size): yes 16, partly 3 (Amazon India, Flipkart, X), no 4 (Stack Overflow security check, Figma error page, YouTube blank, Spotify blank), blank 7 (no screenshot).
 
-## Open problems and things to watch
-
-- Servo child window positioning uses winit `set_outer_position` on a child window. On
-  Windows that should be parent-relative; check it lines up in side-by-side mode.
-- Servo's area is a separate child window with its own GL surface; WebView2 is a sibling
-  child. Overlap (F2) is the case most likely to show z-order or flicker issues.
-- `LoadState::Complete` is also reported for Servo's network error pages; the site test's
-  probe (text length, element count) and the screenshot are what tell a real page apart.
-- WebView2's renderer processes may take a while to exit after tabs close; the memory test
-  waits `--settle` seconds (default 10). Try `--settle 30` if numbers look high.
-- The process tree walk uses parent PIDs from a Toolhelp snapshot; PID reuse could in rare
-  cases add an unrelated process. The JSON lists every process by name, so check it.
-- Servo features off for now: media (no `<video>`/`<audio>`), WebGPU, WebXR, gamepad,
-  geolocation. YouTube, Spotify and Netflix in the site list are expected to fail in Servo.

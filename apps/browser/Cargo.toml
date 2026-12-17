@@ -1,6 +1,6 @@
 [package]
 name = "browser"
-description = "Step 2: a usable browser window. Servo by default, the system webview for sites Servo can't show yet."
+description = "The browser: a Rust shell around the system webview (WebView2 on Windows, WKWebView on macOS)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,6 @@ publish.workspace = true
 anyhow.workspace = true
 content-filter.workspace = true
 engine-api.workspace = true
-engine-servo.workspace = true
 engine-system.workspace = true
 env_logger.workspace = true
 log.workspace = true
@@ -19,10 +18,6 @@ serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 winit.workspace = true
-
-# Native right-click menus for Servo pages. Not on Linux, where it would pull in GTK.
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-muda = { version = "0.17", default-features = false }
 
 [lints]
 workspace = true

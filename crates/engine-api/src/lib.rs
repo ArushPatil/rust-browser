@@ -1,9 +1,8 @@
 //! Engine-neutral types and the [`Engine`] trait.
 //!
-//! The browser shell only ever talks to engines through this crate. Servo is the default
-//! engine (`engine-servo`); the system webview (WebView2 on Windows, WKWebView on macOS,
-//! in `engine-system`) is the fallback for sites Servo can't handle yet. Keeping both
-//! behind one trait is what lets a tab switch engines later on.
+//! The browser shell talks to its engine, the system webview (WebView2 on Windows,
+//! WKWebView on macOS, in `engine-system`), through this crate. The trait keeps the shell's
+//! logic testable without a real webview.
 //!
 //! Engines are single-threaded: they live on the UI thread and are not `Send`.
 
@@ -34,7 +33,6 @@ pub struct FilterHooks {
     pub generic_script: GenericScript,
 }
 
-pub use keyboard_types;
 pub use url::Url;
 
 /// Identifies a tab inside one engine. Ids are never reused within an engine instance.
@@ -47,46 +45,13 @@ impl fmt::Display for TabId {
     }
 }
 
-/// Which engine draws a tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum EngineKind {
-    /// Servo, the Rust engine. The default.
-    Servo,
-    /// The operating system's webview: WebView2 on Windows, WKWebView on macOS.
-    System,
-}
-
-impl fmt::Display for EngineKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Servo => "servo",
-            Self::System => "system",
-        })
-    }
-}
-
-impl std::str::FromStr for EngineKind {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_ascii_lowercase().as_str() {
-            "servo" => Ok(Self::Servo),
-            "system" | "webview2" | "wkwebview" | "webview" => Ok(Self::System),
-            other => Err(format!(
-                "unknown engine `{other}` (use `servo` or `system`)"
-            )),
-        }
-    }
-}
-
 /// How far a tab's current page has loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoadState {
     /// Navigation started; nothing parsed yet.
     Started,
-    /// `<head>` parsed (Servo only; the system webview skips this state).
+    /// The document is parsed (DOMContentLoaded); images and the like may still load.
     HeadParsed,
     /// The document and its subresources finished loading.
     Complete,
@@ -121,6 +86,9 @@ pub enum EngineEvent {
     /// A browser shortcut was pressed while one of this engine's pages had keyboard focus.
     /// The engine kept the key from the page.
     Shortcut(Shortcut),
+    /// A page entered (`true`) or left (`false`) full screen, as a video player does. The
+    /// shell should fill the window with the page, or put its interface back.
+    Fullscreen(bool),
 }
 
 /// Browser keyboard shortcuts, in engine-neutral form. Engines whose pages take keys
@@ -181,15 +149,6 @@ impl Shortcut {
     }
 }
 
-/// The system's light or dark appearance, which pages see as `prefers-color-scheme`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Theme {
-    #[default]
-    Light,
-    Dark,
-}
-
 /// A rectangle in physical pixels, relative to the host window's client area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Bounds {
@@ -197,44 +156,6 @@ pub struct Bounds {
     pub y: i32,
     pub width: u32,
     pub height: u32,
-}
-
-/// Mouse buttons the shell forwards to engines that need it (Servo).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MouseButton {
-    Primary,
-    Middle,
-    Secondary,
-    Back,
-    Forward,
-}
-
-/// Input in engine-neutral form. Points are physical pixels inside the engine's area.
-///
-/// The system webview receives OS input directly through its own native window, so only
-/// Servo uses these.
-#[derive(Debug, Clone, PartialEq)]
-pub enum InputEvent {
-    MouseMove {
-        x: f32,
-        y: f32,
-    },
-    MouseButton {
-        button: MouseButton,
-        pressed: bool,
-        x: f32,
-        y: f32,
-    },
-    MouseLeft,
-    /// `lines` is true when the deltas count lines rather than pixels.
-    Wheel {
-        dx: f64,
-        dy: f64,
-        lines: bool,
-        x: f32,
-        y: f32,
-    },
-    Keyboard(keyboard_types::KeyboardEvent),
 }
 
 /// Errors an engine call can return.
@@ -259,9 +180,6 @@ pub type ScriptCallback = Box<dyn FnOnce(ScriptResult)>;
 /// Host-window layout is the shell's job: it decides where each engine draws and calls
 /// [`Engine::set_bounds`] so the engine can resize its views to match.
 pub trait Engine {
-    /// Which engine this is.
-    fn kind(&self) -> EngineKind;
-
     /// Open a new tab at `url`. The new tab becomes the active (visible) tab.
     fn open_tab(&mut self, url: &Url) -> Result<TabId, EngineError>;
 
@@ -315,19 +233,9 @@ pub trait Engine {
         done: ScriptCallback,
     ) -> Result<(), EngineError>;
 
-    /// The system switched between light and dark mode. Engines that follow the OS by
-    /// themselves (the system webview) ignore this.
-    fn set_theme(&mut self, _theme: Theme) {}
-
-    /// Forward input. Engines with their own native window ignore this.
-    fn handle_input(&mut self, _event: InputEvent) {}
-
     /// Let the engine do pending work. Call when the engine asked to be woken up. Cheap
     /// when there is nothing to do.
     fn pump(&mut self) {}
-
-    /// Draw the active tab if a new frame is ready. Engines that draw themselves ignore this.
-    fn paint(&mut self) {}
 
     /// Set a tab's page zoom; 1.0 is 100%.
     fn set_zoom(&mut self, _tab: TabId, _zoom: f64) -> Result<(), EngineError> {
@@ -338,16 +246,6 @@ pub trait Engine {
     /// later. False while the page plays sound, or when the engine can't tell.
     fn can_sleep(&self, _tab: TabId) -> bool {
         false
-    }
-
-    /// Put a tab to sleep, keeping it restorable (step 3 of the plan).
-    fn suspend_tab(&mut self, _tab: TabId) -> Result<(), EngineError> {
-        Err(EngineError::Unsupported("suspending a tab"))
-    }
-
-    /// Wake a tab put to sleep with [`Engine::suspend_tab`] (step 3 of the plan).
-    fn resume_tab(&mut self, _tab: TabId) -> Result<(), EngineError> {
-        Err(EngineError::Unsupported("resuming a tab"))
     }
 }
 
@@ -501,12 +399,5 @@ mod tests {
             None,
             "Ctrl+A stays with the page"
         );
-    }
-
-    #[test]
-    fn engine_names_parse() {
-        assert_eq!("Servo".parse::<EngineKind>(), Ok(EngineKind::Servo));
-        assert_eq!("webview2".parse::<EngineKind>(), Ok(EngineKind::System));
-        assert!("gecko".parse::<EngineKind>().is_err());
     }
 }

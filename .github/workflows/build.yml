@@ -8,23 +8,18 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # aws-lc-sys: use its prebuilt assembly instead of needing NASM on Windows.
-  AWS_LC_SYS_PREBUILT_NASM: 1
 
 jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          # windows-2022 has Visual Studio 2022 (MSVC 14.4x). windows-latest moved to
-          # Visual Studio 2026, whose C++ headers need Clang 22+, newer than the runner's
-          # LLVM, so mozangle's and mozjs's bindgen steps fail there.
           - name: windows
-            os: windows-2022
+            os: windows-latest
             exe: .exe
           - name: macos
             os: macos-latest
@@ -35,43 +30,23 @@ jobs:
       - name: Install Rust (version from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
 
-      - name: Cache Cargo and the Servo build
+      - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          # Servo takes a long time to build; keep the cache even when a later step fails.
-          cache-on-failure: true
-          # Keep caches apart per runner image: C++ objects from one MSVC version
-          # don't link with an older one.
           key: ${{ matrix.os }}
-
-      - name: Use clang-cl from the runner's LLVM (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
-
-      - name: Build the browser and the spike
-        run: cargo build -p browser -p spike --locked
 
       - name: Test
         run: cargo test --workspace --locked
 
       - name: Clippy
-        run: cargo clippy --workspace --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build the browser (release)
+        run: cargo build -p browser --release --locked
 
       - name: Upload the browser
         uses: actions/upload-artifact@v4
         with:
           name: browser-${{ matrix.name }}
-          path: target/debug/browser${{ matrix.exe }}
-          if-no-files-found: error
-
-      - name: Upload the spike app
-        uses: actions/upload-artifact@v4
-        with:
-          name: spike-${{ matrix.name }}
-          path: |
-            target/debug/spike${{ matrix.exe }}
-            sites/sites.txt
+          path: target/release/browser${{ matrix.exe }}
           if-no-files-found: error

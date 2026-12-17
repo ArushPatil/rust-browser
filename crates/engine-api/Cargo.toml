@@ -1,13 +1,12 @@
 [package]
 name = "engine-api"
-description = "Engine-neutral tab types and the Engine trait that Servo and the system webview both implement."
+description = "Tab types and the Engine trait the system webview implements."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-keyboard-types.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 url.workspace = true
