@@ -303,6 +303,7 @@ impl SelfTest {
                 "link trackers are removed and sites are asked not to track",
                 Self::privacy,
             ),
+            ("YouTube's ads are taken out", Self::youtube),
             ("Focus blocks distracting sites", Self::focus),
             ("Bank opens sealed and refuses other sites", Self::bank),
             ("Bank is hidden from screen capture", Self::capture),
@@ -1291,6 +1292,60 @@ impl SelfTest {
             ))
         } else {
             Progress::Fail(format!("loaded {url}; the page saw \"{title}\""))
+        }
+    }
+
+    /// Opens YouTube and checks the ad remover runs there: the player's ad data is taken out
+    /// of what the page reads, and the ad boxes are hidden.
+    fn youtube(&mut self, r: &mut Running) -> Progress {
+        const PROBE: &str = r#"document.title = 'oxide-yt parse=' + (JSON.parse('{"adPlacements":[1],"playerAds":[1],"keep":1}').adPlacements === undefined) + ' style=' + !!document.getElementById('oxide-yt-style') + ' player=' + !(window.ytInitialPlayerResponse && window.ytInitialPlayerResponse.adPlacements);"#;
+        match self.stage {
+            0 => {
+                Self::navigate(r, "https://www.youtube.com/watch?v=jNQXAC9IVRw");
+                self.stage = 1;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 => {
+                let url = Self::active_url(r);
+                let loaded =
+                    Self::active_info(r).is_some_and(|i| i.load == Some(LoadState::Complete));
+                if url.contains("youtube.com") && loaded {
+                    if let Some(tab) = r.space.tabs.active() {
+                        let tab = tab.engine_tab;
+                        if let Err(error) =
+                            r.space.system.evaluate_script(tab, PROBE, Box::new(|_| {}))
+                        {
+                            return Progress::Fail(format!("couldn't check the page: {error}"));
+                        }
+                    }
+                    self.stage = 2;
+                    return Progress::Wait;
+                }
+                if self.after(30) {
+                    return Progress::Skip(format!("no answer from YouTube; the tab shows {url}"));
+                }
+                Progress::Wait
+            }
+            _ => {
+                let title = Self::active_title(r);
+                if !title.starts_with("oxide-yt ") {
+                    if self.after(45) {
+                        return Progress::Fail(format!(
+                            "the check didn't run; the page title is \"{title}\""
+                        ));
+                    }
+                    return Progress::Wait;
+                }
+                if title == "oxide-yt parse=true style=true player=true" {
+                    Progress::Pass(format!(
+                        "on {}: ad data is taken out and ad boxes are hidden",
+                        Self::active_url(r)
+                    ))
+                } else {
+                    Progress::Fail(format!("the page saw \"{title}\""))
+                }
+            }
         }
     }
 

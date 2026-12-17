@@ -160,6 +160,10 @@ fn build_tab(
         .with_navigation_handler(move |url| allow_navigation(&check, tab, url))
         .with_initialization_script(crate::profile::PRIVACY_SCRIPT)
         .with_incognito(shared.profile.in_private);
+    if crate::profile::youtube_ads_blocked() {
+        builder =
+            builder.with_initialization_script_for_main_only(crate::profile::YOUTUBE_SCRIPT, false);
+    }
     if let Some(url) = url {
         builder = builder.with_url(url.as_str());
     }

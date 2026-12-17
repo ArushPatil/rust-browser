@@ -50,6 +50,17 @@ pub enum Tracking {
 /// person doesn't want their data sold or shared (Global Privacy Control).
 pub const PRIVACY_SCRIPT: &str = "try{Object.defineProperty(Navigator.prototype,'globalPrivacyControl',{get(){return true},configurable:true});}catch(e){}";
 
+/// Takes YouTube's video ads out of its pages and hides its ad boxes. Runs in every frame
+/// but does nothing off YouTube.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub const YOUTUBE_SCRIPT: &str = include_str!("youtube.js");
+
+/// Whether to block YouTube's ads: on unless `RUST_BROWSER_ADBLOCK=0` turns ad blocking off.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub fn youtube_ads_blocked() -> bool {
+    !std::env::var("RUST_BROWSER_ADBLOCK").is_ok_and(|value| value == "0")
+}
+
 /// How long hidden tabs wait before they're suspended, unless a mode says otherwise:
 /// `RUST_BROWSER_SUSPEND_SECONDS`, 120 by default, 0 for never.
 pub fn default_suspend_after() -> Option<Duration> {
