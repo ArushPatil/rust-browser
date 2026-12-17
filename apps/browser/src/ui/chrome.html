@@ -734,6 +734,17 @@
     const stub = text.clientWidth < Math.min(72, text.scrollWidth);
     if (stub || el.scrollWidth > el.clientWidth + 1) el.classList.add("tight");
   }
+  // A narrow field gets a shorter hint rather than one cut off mid-word.
+  const hints = ["Search or enter website name", "Search or enter address", "Search"];
+  const hintCtx = document.createElement("canvas").getContext("2d");
+  function fitHint() {
+    const input = $("address");
+    if (!hintCtx || !input.clientWidth) return;
+    hintCtx.font = getComputedStyle(input).font;
+    const room = input.clientWidth - 28;
+    const hint = hints.find((h) => hintCtx.measureText(h).width <= room) || hints[hints.length - 1];
+    if (input.placeholder !== hint) input.placeholder = hint;
+  }
   function measure() {
     seg.width = segments[0].offsetWidth;
     seg.lefts = segments.map((b) => b.offsetLeft);
@@ -1040,6 +1051,7 @@
     else if (!menuEl.hidden) buildMenu();
 
     fitNotice();
+    fitHint();
     // The notice and timer change how wide the field is, but the mode control sits at
     // the end, so its own geometry only changes with the window. Measure, then move.
     measure();
@@ -1259,6 +1271,7 @@
   });
   window.addEventListener("resize", () => {
     fitNotice();
+    fitHint();
     measure();
     if (seg.placed && state && !seg.drag) placeThumb(indexOf(seg.pending || state.mode), true);
     if (!suggestEl.hidden) renderSuggest();
