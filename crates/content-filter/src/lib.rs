@@ -16,11 +16,12 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime};
 
 use adblock::Engine;
-use adblock::lists::{FilterSet, ParseOptions};
+use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
 use adblock::request::Request;
 
 /// The lists to download: EasyList (ads) and EasyPrivacy (trackers), from their publisher.
@@ -86,10 +87,68 @@ pub struct PageResources {
     pub generic_hide_off: bool,
 }
 
+/// The most rules one WebKit content rule list takes.
+const WEBKIT_RULE_LIMIT: usize = 150_000;
+
+/// The lists' network rules as a WebKit content rule list (JSON), for macOS, where WebKit
+/// can't ask the browser about each request and blocks from a compiled list instead.
+/// Element hiding stays with the page scripts, as on Windows. `None` when nothing converts.
+pub fn webkit_rules(lists: &[String]) -> Option<String> {
+    let mut set = FilterSet::new(true);
+    for text in lists {
+        set.add_filter_list(
+            text.clone(),
+            ParseOptions {
+                rule_types: RuleTypes::NetworkOnly,
+                ..ParseOptions::default()
+            },
+        );
+    }
+    let (mut rules, _) = set.into_content_blocking().ok()?;
+    if rules.is_empty() {
+        return None;
+    }
+    if rules.len() > WEBKIT_RULE_LIMIT {
+        log::warn!(
+            "{} WebKit rules; keeping the first {WEBKIT_RULE_LIMIT}",
+            rules.len()
+        );
+        // Exceptions come last; keep them, dropping blocking rules from the middle.
+        let extra = rules.len() - WEBKIT_RULE_LIMIT;
+        let start = rules.len().saturating_sub(WEBKIT_RULE_LIMIT) / 2;
+        rules.drain(start..start + extra);
+    }
+    serde_json::to_string(&rules).ok()
+}
+
+/// A WebKit rule list and a stable number for its content, so it is compiled once.
+#[derive(Clone)]
+pub struct WebkitRules {
+    pub id: u64,
+    pub json: Rc<str>,
+}
+
+impl WebkitRules {
+    fn new(json: String) -> Self {
+        // FNV-1a: stable across runs, unlike the standard hasher.
+        let id = json.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        Self {
+            id,
+            json: json.into(),
+        }
+    }
+}
+
+/// Whether this build makes WebKit rule lists (macOS only).
+const MAKE_WEBKIT_RULES: bool = cfg!(target_os = "macos");
+
 /// The blocking engine, or nothing until the lists are ready.
 pub struct Filter {
     engine: Option<Engine>,
-    fresh: Option<Receiver<Vec<u8>>>,
+    fresh: Option<Receiver<(Vec<u8>, Option<String>)>>,
+    webkit: Option<WebkitRules>,
 }
 
 impl Filter {
@@ -101,28 +160,29 @@ impl Filter {
             return Self {
                 engine: None,
                 fresh: None,
+                webkit: None,
             };
         }
         if let Ok(paths) = std::env::var("RUST_BROWSER_FILTER_LISTS") {
-            let mut set = FilterSet::new(false);
+            let mut lists = Vec::new();
             for path in paths.split(',').filter(|path| !path.is_empty()) {
                 match std::fs::read_to_string(path) {
-                    Ok(text) => {
-                        set.add_filter_list(text, ParseOptions::default());
-                    }
+                    Ok(text) => lists.push(text),
                     Err(error) => log::warn!("Can't read filter list {path}: {error}"),
                 }
             }
             log::info!("Ad blocking with the lists in RUST_BROWSER_FILTER_LISTS");
-            return Self {
-                engine: Some(Engine::new_with_filter_set(set)),
-                fresh: None,
-            };
+            return Self::from_lists(&lists, MAKE_WEBKIT_RULES);
         }
 
         let saved = saved_path();
         let mut engine = None;
         let mut age = None;
+        let webkit = saved
+            .as_ref()
+            .filter(|_| MAKE_WEBKIT_RULES)
+            .and_then(|path| std::fs::read_to_string(webkit_path(path)).ok())
+            .map(WebkitRules::new);
         if let Some(path) = &saved
             && let Ok(bytes) = std::fs::read(path)
         {
@@ -139,13 +199,17 @@ impl Filter {
             }
         }
         let fresh = match (saved, age) {
-            (Some(path), age) if age.is_none_or(|age| age > REFRESH_AFTER) => {
+            // A missing WebKit list on macOS (a build from before it had one) fetches too.
+            (Some(path), age)
+                if age.is_none_or(|age| age > REFRESH_AFTER)
+                    || (MAKE_WEBKIT_RULES && webkit.is_none()) =>
+            {
                 let (send, receive) = channel();
                 std::thread::Builder::new()
                     .name("adblock-lists".into())
                     .spawn(move || {
-                        if let Some(bytes) = download(&path) {
-                            let _ = send.send(bytes);
+                        if let Some(fresh) = download(&path) {
+                            let _ = send.send(fresh);
                         }
                     })
                     .ok()
@@ -158,17 +222,36 @@ impl Filter {
         } else {
             log::info!("Ad blocking starts once the filter lists have downloaded");
         }
-        Self { engine, fresh }
+        Self {
+            engine,
+            fresh,
+            webkit,
+        }
     }
 
-    /// A filter with these rules, for tests.
+    /// A filter with these rules, for tests. Makes the WebKit list too, on every system.
     pub fn from_rules(rules: &str) -> Self {
+        Self::from_lists(&[rules.to_owned()], true)
+    }
+
+    fn from_lists(lists: &[String], webkit: bool) -> Self {
         let mut set = FilterSet::new(false);
-        set.add_filter_list(rules.to_owned(), ParseOptions::default());
+        for text in lists {
+            set.add_filter_list(text.clone(), ParseOptions::default());
+        }
         Self {
             engine: Some(Engine::new_with_filter_set(set)),
             fresh: None,
+            webkit: webkit
+                .then(|| webkit_rules(lists))
+                .flatten()
+                .map(WebkitRules::new),
         }
+    }
+
+    /// The lists as a WebKit content rule list, on macOS once they're ready.
+    pub fn webkit_rules(&self) -> Option<WebkitRules> {
+        self.webkit.clone()
     }
 
     /// Takes in freshly downloaded lists, if a download has finished. Call it now and then.
@@ -176,7 +259,7 @@ impl Filter {
         let Some(receive) = &self.fresh else {
             return;
         };
-        let Ok(bytes) = receive.try_recv() else {
+        let Ok((bytes, webkit)) = receive.try_recv() else {
             return;
         };
         self.fresh = None;
@@ -184,6 +267,9 @@ impl Filter {
         if engine.deserialize(&bytes).is_ok() {
             log::info!("Ad block lists updated");
             self.engine = Some(engine);
+        }
+        if let Some(json) = webkit {
+            self.webkit = Some(WebkitRules::new(json));
         }
     }
 
@@ -294,7 +380,12 @@ fn saved_path() -> Option<PathBuf> {
 }
 
 /// Downloads the lists, builds an engine, saves it to `path` and returns it serialized.
-fn download(path: &PathBuf) -> Option<Vec<u8>> {
+/// Where the WebKit rule list is kept, beside the saved engine.
+fn webkit_path(saved: &std::path::Path) -> PathBuf {
+    saved.with_extension("webkit.json")
+}
+
+fn download(path: &PathBuf) -> Option<(Vec<u8>, Option<String>)> {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     let agent = ureq::Agent::config_builder()
         .tls_config(
@@ -307,6 +398,7 @@ fn download(path: &PathBuf) -> Option<Vec<u8>> {
         .build()
         .new_agent();
     let mut set = FilterSet::new(false);
+    let mut texts = Vec::new();
     for url in LISTS {
         let text = agent.get(url).call().and_then(|mut response| {
             response
@@ -317,6 +409,9 @@ fn download(path: &PathBuf) -> Option<Vec<u8>> {
         });
         match text {
             Ok(text) => {
+                if MAKE_WEBKIT_RULES {
+                    texts.push(text.clone());
+                }
                 set.add_filter_list(text, ParseOptions::default());
             }
             Err(error) => {
@@ -333,7 +428,18 @@ fn download(path: &PathBuf) -> Option<Vec<u8>> {
     {
         log::warn!("Couldn't save the ad block lists to {}", path.display());
     }
-    Some(bytes)
+    let webkit = MAKE_WEBKIT_RULES.then(|| webkit_rules(&texts)).flatten();
+    if let Some(json) = &webkit {
+        let target = webkit_path(path);
+        let temp = target.with_extension("tmp");
+        if std::fs::write(&temp, json)
+            .and_then(|()| std::fs::rename(&temp, &target))
+            .is_err()
+        {
+            log::warn!("Couldn't save the WebKit rule list to {}", target.display());
+        }
+    }
+    Some((bytes, webkit))
 }
 
 /// The lists' name for a request type, from WebView2's (or WebKit's) own name for it.
@@ -375,6 +481,27 @@ mod tests {
         assert!(!filter.should_block("https://news.example.org/app.js", page, "script"));
         // A page the user opens is never blocked, even on a listed host.
         assert!(!filter.should_block("https://ads.example.com/", page, "document"));
+    }
+
+    #[test]
+    fn makes_a_webkit_rule_list() {
+        let rules = Filter::from_rules(RULES).webkit_rules().expect("rules");
+        let list: Vec<serde_json::Value> = serde_json::from_str(&rules.json).expect("json");
+        let text = rules.json.to_string();
+        // The network rules convert: a block, a third-party block and the exception.
+        assert!(list.iter().any(|rule| rule["action"]["type"] == "block"));
+        assert!(
+            list.iter()
+                .any(|rule| rule["action"]["type"] == "ignore-previous-rules")
+        );
+        assert!(text.contains(r"ads\\.example\\.com"), "{text}");
+        assert!(text.contains("third-party"), "{text}");
+        // Element hiding stays with the page scripts.
+        assert!(!text.contains("css-display-none"), "{text}");
+        assert_eq!(
+            rules.id,
+            Filter::from_rules(RULES).webkit_rules().expect("rules").id
+        );
     }
 
     #[test]

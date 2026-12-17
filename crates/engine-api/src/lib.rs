@@ -35,7 +35,14 @@ pub struct FilterHooks {
     /// From the page's URL and what `collect_script` returned: a script that hides the
     /// page's boxes the generic rules mark as ads, if any.
     pub generic_script: GenericScript,
+    /// The lists as a WebKit content rule list (an id for its content, and the JSON), for
+    /// engines that block from a compiled list rather than asking about each request.
+    pub rule_list: RuleList,
 }
+
+/// Returns the ad blocker's WebKit rule list once it's ready: an id for its content and
+/// the JSON.
+pub type RuleList = Rc<dyn Fn() -> Option<(u64, Rc<str>)>>;
 
 pub use url::Url;
 

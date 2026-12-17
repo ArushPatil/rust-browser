@@ -7,7 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-adblock = "0.13.7"
+# content-blocking: the lists as a WebKit rule list, for macOS.
+adblock = { version = "0.13.7", features = ["content-blocking"] }
 log.workspace = true
 platform.workspace = true
 serde_json.workspace = true

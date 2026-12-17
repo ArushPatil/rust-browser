@@ -97,6 +97,11 @@ pub(crate) struct Shared {
     /// address the moment it's asked, before the browser's checks can stop it.
     #[cfg(target_os = "macos")]
     pending: RefCell<HashSet<TabId>>,
+    /// The ad blocker's compiled WebKit rule list, and the tabs that have it.
+    #[cfg(target_os = "macos")]
+    rules: RefCell<RuleState>,
+    #[cfg(target_os = "macos")]
+    ruled: RefCell<HashSet<TabId>>,
 }
 
 impl Shared {
@@ -242,6 +247,11 @@ fn build_tab(
         };
     }
     let webview = builder.build_as_child(&shared.parent).map_err(backend)?;
+    #[cfg(target_os = "macos")]
+    if let RuleState::Ready(_, list) = &*shared.rules.borrow() {
+        add_rules(&webview, list);
+        shared.ruled.borrow_mut().insert(tab);
+    }
     #[cfg(windows)]
     {
         use wry::WebViewExtWindows;
@@ -276,6 +286,195 @@ fn allow_navigation(shared: &Weak<Shared>, tab: TabId, url: String) -> bool {
             shared.wake();
             false
         }
+    }
+}
+
+/// Where the ad blocker's WebKit rule list stands. WebKit can't ask the browser about each
+/// request as WebView2 can, so on macOS ads are blocked by a list WebKit compiles from the
+/// same filter lists.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(crate) enum RuleState {
+    #[default]
+    None,
+    Loading(u64),
+    Failed(u64),
+    Ready(u64, objc2::rc::Retained<objc2_web_kit::WKContentRuleList>),
+}
+
+/// Names of Oxide's lists in WebKit's store; the rest of the name is the content's id.
+#[cfg(target_os = "macos")]
+const RULE_PREFIX: &str = "oxide-ads-";
+
+/// Starts loading the ad blocker's rule list when there's a new one: the copy WebKit kept
+/// from an earlier run, or else a fresh compile. Both answer later, on the main thread.
+#[cfg(target_os = "macos")]
+fn load_rules(shared: &Rc<Shared>) {
+    use objc2_foundation::{NSError, NSString};
+    use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore};
+    let Some(rule_list) = shared
+        .filter
+        .borrow()
+        .as_ref()
+        .map(|hooks| hooks.rule_list.clone())
+    else {
+        return;
+    };
+    let Some((id, json)) = rule_list() else {
+        return;
+    };
+    match &*shared.rules.borrow() {
+        RuleState::Loading(current) | RuleState::Failed(current) | RuleState::Ready(current, _)
+            if *current == id =>
+        {
+            return;
+        }
+        _ => {}
+    }
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: called on the main thread, as the marker shows.
+    let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
+        return;
+    };
+    *shared.rules.borrow_mut() = RuleState::Loading(id);
+    let name = NSString::from_str(&format!("{RULE_PREFIX}{id:016x}"));
+    let weak = Rc::downgrade(shared);
+    let started = Instant::now();
+    let found = block2::RcBlock::new(move |list: *mut WKContentRuleList, _: *mut NSError| {
+        let Some(shared) = weak.upgrade() else {
+            return;
+        };
+        // SAFETY: WebKit passes a valid list, or null when it has none by that name.
+        match unsafe { objc2::rc::Retained::retain(list) } {
+            Some(list) => rules_ready(&shared, id, list, started, "kept from before"),
+            None => compile_rules(&shared, id, &json, started),
+        }
+    });
+    // SAFETY: valid arguments; WebKit calls the block once, on the main thread.
+    unsafe {
+        store.lookUpContentRuleListForIdentifier_completionHandler(Some(&name), Some(&found))
+    };
+}
+
+#[cfg(target_os = "macos")]
+fn compile_rules(shared: &Rc<Shared>, id: u64, json: &str, started: Instant) {
+    use objc2_foundation::{NSError, NSString};
+    use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore};
+    if !matches!(*shared.rules.borrow(), RuleState::Loading(current) if current == id) {
+        return;
+    }
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: called on the main thread, as the marker shows.
+    let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
+        return;
+    };
+    let name = NSString::from_str(&format!("{RULE_PREFIX}{id:016x}"));
+    let text = NSString::from_str(json);
+    let weak = Rc::downgrade(shared);
+    let done = block2::RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
+        let Some(shared) = weak.upgrade() else {
+            return;
+        };
+        // SAFETY: WebKit passes a valid list, or null and an error.
+        match unsafe { objc2::rc::Retained::retain(list) } {
+            Some(list) => {
+                rules_ready(&shared, id, list, started, "compiled");
+                forget_old_rules(id);
+            }
+            None => {
+                // SAFETY: a valid error or null.
+                let reason = unsafe { error.as_ref() }
+                    .map(|error| error.localizedDescription().to_string())
+                    .unwrap_or_default();
+                log::warn!("WebKit couldn't compile the ad block list: {reason}");
+                *shared.rules.borrow_mut() = RuleState::Failed(id);
+            }
+        }
+    });
+    // SAFETY: valid arguments; WebKit calls the block once, on the main thread.
+    unsafe {
+        store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+            Some(&name),
+            Some(&text),
+            Some(&done),
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn rules_ready(
+    shared: &Shared,
+    id: u64,
+    list: objc2::rc::Retained<objc2_web_kit::WKContentRuleList>,
+    started: Instant,
+    how: &str,
+) {
+    if !matches!(*shared.rules.borrow(), RuleState::Loading(current) if current == id) {
+        return;
+    }
+    log::info!(
+        "Ad blocking on the network ready ({how}, {} ms)",
+        started.elapsed().as_millis()
+    );
+    *shared.rules.borrow_mut() = RuleState::Ready(id, list);
+    shared.ruled.borrow_mut().clear();
+    shared.wake();
+}
+
+/// Removes the lists older runs compiled, so WebKit's store keeps only the current one.
+#[cfg(target_os = "macos")]
+fn forget_old_rules(current: u64) {
+    use objc2_foundation::{NSArray, NSError, NSString};
+    use objc2_web_kit::WKContentRuleListStore;
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let keep = format!("{RULE_PREFIX}{current:016x}");
+    let listed = block2::RcBlock::new(move |names: *mut NSArray<NSString>| {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        // SAFETY: a valid array or null; called on the main thread.
+        let (Some(names), Some(store)) = (unsafe { names.as_ref() }, unsafe {
+            WKContentRuleListStore::defaultStore(mtm)
+        }) else {
+            return;
+        };
+        for name in names.iter() {
+            let text = name.to_string();
+            if text.starts_with(RULE_PREFIX) && text != keep {
+                let removed = block2::RcBlock::new(|_: *mut NSError| {});
+                // SAFETY: valid arguments.
+                unsafe {
+                    store.removeContentRuleListForIdentifier_completionHandler(
+                        Some(&name),
+                        Some(&removed),
+                    );
+                }
+            }
+        }
+    });
+    // SAFETY: called on the main thread, as the marker shows; valid block.
+    unsafe {
+        if let Some(store) = WKContentRuleListStore::defaultStore(mtm) {
+            store.getAvailableContentRuleListIdentifiers(Some(&listed));
+        }
+    }
+}
+
+/// Puts the rule list on a tab's page (and any pop-up sharing its settings).
+#[cfg(target_os = "macos")]
+fn add_rules(webview: &WebView, list: &objc2_web_kit::WKContentRuleList) {
+    use wry::WebViewExtMacOS;
+    // SAFETY: plain WebKit calls on the main thread, where views live.
+    unsafe {
+        let controller = webview.webview().configuration().userContentController();
+        controller.removeAllContentRuleLists();
+        controller.addContentRuleList(list);
     }
 }
 
@@ -519,6 +718,10 @@ impl SystemEngine {
             playing: RefCell::default(),
             #[cfg(target_os = "macos")]
             pending: RefCell::default(),
+            #[cfg(target_os = "macos")]
+            rules: RefCell::default(),
+            #[cfg(target_os = "macos")]
+            ruled: RefCell::default(),
         });
         Ok(Self {
             shared,
@@ -536,10 +739,37 @@ impl SystemEngine {
         })
     }
 
-    /// Turns on ad blocking for tabs opened from now on. Network blocking needs WebView2
-    /// (Windows); hiding ad boxes works on both platforms.
+    /// Turns on ad blocking. WebView2 asks about each request; on macOS WebKit blocks from
+    /// the compiled rule list, which every tab gets once it's ready. Hiding ad boxes works
+    /// the same on both.
     pub fn set_filter_hooks(&mut self, hooks: FilterHooks) {
         *self.shared.filter.borrow_mut() = Some(hooks);
+    }
+
+    /// Gives every tab the ad blocker's WebKit rule list once it has compiled, and starts
+    /// loading a new one when the lists change.
+    #[cfg(target_os = "macos")]
+    fn apply_rules(&self) {
+        load_rules(&self.shared);
+        let rules = self.shared.rules.borrow();
+        let RuleState::Ready(_, list) = &*rules else {
+            return;
+        };
+        let mut ruled = self.shared.ruled.borrow_mut();
+        for (tab, webview) in &self.webviews {
+            if ruled.insert(*tab) {
+                add_rules(webview, list);
+            }
+        }
+    }
+
+    /// Whether ad requests are being stopped: on macOS once WebKit has the compiled rule
+    /// list; elsewhere whenever the ad blocker's own lists are ready.
+    pub fn network_blocking_ready(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return matches!(*self.shared.rules.borrow(), RuleState::Ready(..));
+        #[cfg(not(target_os = "macos"))]
+        true
     }
 
     fn page_url(&self, tab: TabId) -> Option<String> {
@@ -726,6 +956,7 @@ impl Engine for SystemEngine {
             self.shared.opened_by.borrow_mut().remove(&tab);
             self.shared.playing.borrow_mut().remove(&tab);
             self.shared.pending.borrow_mut().remove(&tab);
+            self.shared.ruled.borrow_mut().remove(&tab);
         }
         self.hidden_since.remove(&tab);
         self.suspended.remove(&tab);
@@ -861,6 +1092,8 @@ impl Engine for SystemEngine {
 
     fn pump(&mut self) {
         crate::hang::note("pump");
+        #[cfg(target_os = "macos")]
+        self.apply_rules();
         let adopted = std::mem::take(&mut *self.shared.adopted.borrow_mut());
         for (tab, webview) in adopted {
             self.adopt(tab, webview);

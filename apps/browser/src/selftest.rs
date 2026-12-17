@@ -319,6 +319,10 @@ impl SelfTest {
             ),
             ("the Focus timer's menu starts a pomodoro", Self::focus_menu),
             ("YouTube's ads are taken out", Self::youtube),
+            (
+                "ad requests are stopped before they load",
+                Self::ad_requests,
+            ),
             ("Focus blocks distracting sites", Self::focus),
             ("Bank opens sealed and refuses other sites", Self::bank),
             ("Bank is hidden from screen capture", Self::capture),
@@ -784,8 +788,15 @@ impl SelfTest {
                 "with one tab the interface should be one bar ({one_bar} px), but the page starts at {top} px"
             ));
         }
-        let detail = format!("{detail}; one bar again ({top} px)");
+        let detail = format!(
+            "{detail}; one bar again ({top} px); measured {} s after closing",
+            self.mark.elapsed().as_secs()
+        );
         if kept > 200 * 1024 * 1024 {
+            // A busy machine ends the closed tabs' page processes later; give it 30 s.
+            if !self.after(30) {
+                return Progress::Wait;
+            }
             return Progress::Fail(format!("memory didn't come back: {detail}"));
         }
         Progress::Pass(detail)
@@ -898,13 +909,18 @@ impl SelfTest {
         let tabs = r.space.tabs.iter().count();
         let engine_tabs = r.space.system.tabs().len();
         let detail = format!(
-            "{tabs} tab left ({engine_tabs} in the engine); {} MiB across {processes} processes",
-            Self::mib(memory)
+            "{tabs} tab left ({engine_tabs} in the engine); {} MiB across {processes} processes, \
+             measured {} s after the last close",
+            Self::mib(memory),
+            self.mark.elapsed().as_secs()
         );
         if tabs != 1 || engine_tabs != 1 {
             return Progress::Fail(format!("tabs left behind: {detail}"));
         }
         if memory.saturating_sub(self.baseline) > 250 * 1024 * 1024 {
+            if !self.after(30) {
+                return Progress::Wait;
+            }
             return Progress::Fail(format!("memory grew: {detail}"));
         }
         Progress::Pass(detail)
@@ -1327,8 +1343,13 @@ impl SelfTest {
             title == "privacy header=1 script=true"
         };
         if stripped && signal {
+            let got = if cfg!(target_os = "macos") {
+                "script signal (WebKit can't add the header)"
+            } else {
+                "header and script signal"
+            };
             Progress::Pass(format!(
-                "loaded {url}; the site got Global Privacy Control's header and script signal"
+                "loaded {url}; the site got Global Privacy Control's {got}"
             ))
         } else {
             Progress::Fail(format!("loaded {url}; the page saw \"{title}\""))
@@ -1441,7 +1462,7 @@ impl SelfTest {
                     (num("frames"), num("worst"), num("mean"), num("stretch"));
                 let rests = v["running"] == false && (num("x") - num("target")).abs() < 0.5;
                 let reduced = if v["reduced"] == true {
-                    " (Windows' animation effects are off here, so the test turned motion on)"
+                    " (reduced motion is on here, so the test turned motion on)"
                 } else {
                     ""
                 };
@@ -1576,6 +1597,87 @@ impl SelfTest {
                     Progress::Pass(format!(
                         "on {}: ad data is taken out and ad boxes are hidden",
                         Self::active_url(r)
+                    ))
+                } else {
+                    Progress::Fail(format!("the page saw \"{title}\""))
+                }
+            }
+        }
+    }
+
+    /// Waits for the ad lists (and, on a Mac, WebKit's compiled copy), then has a page load
+    /// an ad script and an ordinary picture: the ad must be stopped, the picture not.
+    fn ad_requests(&mut self, r: &mut Running) -> Progress {
+        const PROBE: &str = r#"(() => {
+  const load = (tag, src) => new Promise(done => {
+    const el = document.createElement(tag);
+    el.onload = () => done('loaded');
+    el.onerror = () => done('stopped');
+    setTimeout(() => done('slow'), 15000);
+    el.src = src;
+    document.head.appendChild(el);
+  });
+  Promise.all([
+    load('script', 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js'),
+    load('img', 'https://www.google.com/favicon.ico'),
+  ]).then(([ad, other]) => { document.title = 'oxide-ads ad=' + ad + ' other=' + other; });
+})();"#;
+        match self.stage {
+            0 => {
+                self.mark = Instant::now();
+                self.stage = 1;
+                Progress::Wait
+            }
+            1 => {
+                if r.filter.borrow().is_ready() && r.space.system.network_blocking_ready() {
+                    self.saved.0 = self.mark.elapsed().as_millis() as usize;
+                    Self::navigate(r, self.url("/privacy").as_str());
+                    self.stage = 2;
+                    self.mark = Instant::now();
+                    return Progress::Wait;
+                }
+                if self.after(120) {
+                    return Progress::Fail(format!(
+                        "after 2 minutes: lists ready {}, network blocking ready {}",
+                        r.filter.borrow().is_ready(),
+                        r.space.system.network_blocking_ready()
+                    ));
+                }
+                Progress::Wait
+            }
+            2 => {
+                if !Self::active_title(r).starts_with("privacy header=") {
+                    if self.after(20) {
+                        return Progress::Fail("the test page didn't load".into());
+                    }
+                    return Progress::Wait;
+                }
+                if let Some(tab) = r.space.tabs.active() {
+                    let tab = tab.engine_tab;
+                    if let Err(error) = r.space.system.evaluate_script(tab, PROBE, Box::new(|_| {}))
+                    {
+                        return Progress::Fail(format!("couldn't check the page: {error}"));
+                    }
+                }
+                self.stage = 3;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            _ => {
+                let title = Self::active_title(r);
+                if !title.starts_with("oxide-ads ") {
+                    if self.after(25) {
+                        return Progress::Fail(format!(
+                            "the check didn't finish; the page title is \"{title}\""
+                        ));
+                    }
+                    return Progress::Wait;
+                }
+                if title == "oxide-ads ad=stopped other=loaded" {
+                    Progress::Pass(format!(
+                        "an ad script was stopped and a picture loaded; blocking was ready {} ms \
+                         into this check",
+                        self.saved.0
                     ))
                 } else {
                     Progress::Fail(format!("the page saw \"{title}\""))

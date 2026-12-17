@@ -2384,6 +2384,7 @@ fn filter_hooks(filter: &Rc<RefCell<content_filter::Filter>>) -> engine_api::Fil
     let block = filter.clone();
     let site = filter.clone();
     let generic = filter.clone();
+    let webkit = filter.clone();
     engine_api::FilterHooks {
         block: Rc::new(move |url, page, kind| {
             block
@@ -2396,6 +2397,12 @@ fn filter_hooks(filter: &Rc<RefCell<content_filter::Filter>>) -> engine_api::Fil
         collect_script: content_filter::COLLECT_SCRIPT,
         generic_script: Rc::new(move |page, collected| {
             content_filter::style_script(&generic.borrow().class_id_selectors(page, collected))
+        }),
+        rule_list: Rc::new(move || {
+            webkit
+                .borrow()
+                .webkit_rules()
+                .map(|rules| (rules.id, rules.json))
         }),
     }
 }

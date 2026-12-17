@@ -40,6 +40,10 @@ impl SystemEngine {
     /// Does nothing on this platform.
     pub fn set_filter_hooks(&mut self, _hooks: engine_api::FilterHooks) {}
 
+    pub fn network_blocking_ready(&self) -> bool {
+        false
+    }
+
     /// Does nothing on this platform.
     pub fn apply_theme(&self) {}
 
