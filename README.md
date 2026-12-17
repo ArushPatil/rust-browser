@@ -10,9 +10,10 @@ conventions, and [SETUP.md](SETUP.md) for setup on a new machine.
 
 ## Quick start
 
-No build: download the `browser-windows` or `browser-macos` artifact from the latest run
-on the repo's **Actions** tab, unzip it and run `oxide.exe` (Windows) or `./oxide`
-(macOS). To build it yourself (a few minutes):
+No build: download `Oxide-windows.zip` or `Oxide-mac.zip` from the repo's **Releases**
+page ("Oxide test build"), unzip it and run `oxide.exe` (Windows) or drag `Oxide.app`
+to Applications (Mac; see [TESTING.md](TESTING.md) for the first-open step). To build it
+yourself (a few minutes):
 
 ```sh
 cargo run -p browser --release                 # opens the new tab page

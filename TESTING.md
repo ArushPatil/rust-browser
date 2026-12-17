@@ -26,9 +26,12 @@ What's different on the Mac:
 
 - Shortcuts use ⌘ in place of Ctrl, and Safari's ⌘[ and ⌘] go back and forward
   (⇧⌘[ and ⇧⌘] switch tabs). ⌘Q quits, ⌘H hides, ⌘M minimizes, ⌃⌘F is full screen.
-- Bank mode asks for Touch ID (or your Mac's password) in place of Windows Hello, and
-  keeps its own cookies and storage on macOS 14 and later. On older macOS it shares
-  them with Everyday.
+- Bank mode asks for Touch ID (or your Mac's password) in place of Windows Hello. Its
+  cookies and storage stay in memory, shared only by Bank's tabs, and are gone when you
+  leave Bank, so you sign in to your bank each time.
+- Ads are blocked the same way as on Windows, from the same lists. On the very first
+  launch the lists download and WebKit compiles them, so ads can show for the first
+  minute or so.
 - Bank mode asks macOS to keep its window out of screenshots and screen sharing. Older
   capture tools honour that; some newer ones on macOS 15 may still see the window, so
   please check with a screenshot (⇧⌘4, then Space, then click the window) and with a
@@ -37,6 +40,9 @@ What's different on the Mac:
   between, because WebKit has no suspend switch.
 - Files: the log is `~/Library/Application Support/Oxide/browser.log`; a whole-machine
   policy goes in `/Library/Application Support/Oxide/policy.json`.
+
+Please check these by hand, because the build machine can't: dragging the window by
+its bar, Touch ID when Bank opens, and a YouTube video with no ads.
 
 To run the self-test on a Mac, open Terminal and run:
 

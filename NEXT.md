@@ -155,9 +155,12 @@ Everyday tab closes the window.
 - **Private**: like Bank's sealing (own environment in `Sealed\Private-<pid>`, InPrivate,
   deleted on close) but any site, SmartScreen on. Ctrl+Shift+N.
 - Ad and tracker blocking runs in every mode.
-- macOS: modes work, but Bank and Private use WebKit's non-persistent data store instead
-  of a separate folder, the clipboard isn't cleared yet, and the site check there may also
-  see frames.
+- macOS: modes work. Bank and Private each keep one in-memory WebKit store shared by
+  their tabs (nothing on disk); the clipboard isn't cleared yet. Ad requests are blocked
+  by a WebKit content rule list made from the same lists (content-filter's
+  `webkit_rules`), compiled once per list version. Gaps: no find bar or print, no tab
+  suspend (tabs still sleep), no Global Privacy Control header (WebKit can't add request
+  headers; the script signal is there), app unsigned and not notarized.
 
 ## Stage 2: traffic check
 
@@ -200,7 +203,9 @@ before WebView2 loads it; the rules live in `crates/site-guard` (pure Rust, test
   away; after that, or once it closes, it asks again. `RUST_BROWSER_BANK_HELLO`: `ask`
   (default: when Hello isn't set up, Bank opens with a notice), `require` (Bank stays
   shut until Hello is set up), `off`. Stage 4's policy file will carry this setting.
-- macOS has neither: Bank mode opens without asking and can be captured.
+- macOS: Bank asks Touch ID (or the Mac's password) through LocalAuthentication, and
+  the window is kept out of capture with `NSWindow.sharingType = none`, which some
+  macOS 15 capture tools (ScreenCaptureKit) may ignore. Neither is tested on a real Mac.
 
 ## Stage 4: signed Bank activity log and one policy file
 
