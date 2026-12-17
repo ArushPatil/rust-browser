@@ -410,7 +410,7 @@ pub(crate) fn dpapi(data: &[u8], seal: bool) -> Option<Vec<u8>> {
         let result = if seal {
             CryptProtectData(
                 &input,
-                windows::core::w!("Rust Browser"),
+                windows::core::w!("Ruster"),
                 None,
                 None,
                 None,

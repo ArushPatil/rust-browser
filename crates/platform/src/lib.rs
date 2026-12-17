@@ -374,9 +374,11 @@ pub fn verify_user(window: isize, message: &str, done: Box<dyn FnOnce(Verificati
     }
 }
 
-/// Where the browser keeps its profile and log: `%LOCALAPPDATA%\RustBrowser` on
-/// Windows, `~/Library/Application Support/RustBrowser` on macOS,
-/// `$XDG_DATA_HOME/rust-browser` (or `~/.local/share/rust-browser`) elsewhere.
+/// Where the browser keeps its profile and log: `%LOCALAPPDATA%\Ruster` on
+/// Windows, `~/Library/Application Support/Ruster` on macOS,
+/// `$XDG_DATA_HOME/ruster` (or `~/.local/share/ruster`) elsewhere. A folder from before
+/// the browser was named Ruster (`RustBrowser`, `rust-browser`) is moved over the first
+/// time, so bookmarks and sign-ins are kept.
 pub fn data_dir() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     let env = |name: &str| {
@@ -385,21 +387,35 @@ pub fn data_dir() -> Option<std::path::PathBuf> {
             .map(PathBuf::from)
     };
     let dir = if cfg!(windows) {
-        env("LOCALAPPDATA")?.join("RustBrowser")
+        env("LOCALAPPDATA")?.join("Ruster")
     } else if cfg!(target_os = "macos") {
-        env("HOME")?.join("Library/Application Support/RustBrowser")
+        env("HOME")?.join("Library/Application Support/Ruster")
     } else {
         env("XDG_DATA_HOME")
             .or_else(|| env("HOME").map(|home| home.join(".local/share")))?
-            .join("rust-browser")
+            .join("ruster")
     };
+    if !dir.exists()
+        && let Some(parent) = dir.parent()
+    {
+        let old = parent.join(if cfg!(any(windows, target_os = "macos")) {
+            "RustBrowser"
+        } else {
+            "rust-browser"
+        });
+        if old.is_dir()
+            && let Err(error) = std::fs::rename(&old, &dir)
+        {
+            log::warn!("moving {} to {}: {error}", old.display(), dir.display());
+        }
+    }
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }
 
 /// The folder for the browser's caches (HTTP cache, ad block lists), created if needed.
-/// `%LOCALAPPDATA%\RustBrowser\Cache` on Windows, `~/Library/Caches/RustBrowser` on macOS,
-/// `$XDG_CACHE_HOME/rust-browser` (or `~/.cache/rust-browser`) elsewhere.
+/// `%LOCALAPPDATA%\Ruster\Cache` on Windows, `~/Library/Caches/Ruster` on macOS,
+/// `$XDG_CACHE_HOME/ruster` (or `~/.cache/ruster`) elsewhere.
 pub fn cache_dir() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     let env = |name: &str| {
@@ -408,13 +424,13 @@ pub fn cache_dir() -> Option<std::path::PathBuf> {
             .map(PathBuf::from)
     };
     let dir = if cfg!(windows) {
-        env("LOCALAPPDATA")?.join("RustBrowser").join("Cache")
+        env("LOCALAPPDATA")?.join("Ruster").join("Cache")
     } else if cfg!(target_os = "macos") {
-        env("HOME")?.join("Library/Caches/RustBrowser")
+        env("HOME")?.join("Library/Caches/Ruster")
     } else {
         env("XDG_CACHE_HOME")
             .or_else(|| env("HOME").map(|home| home.join(".cache")))?
-            .join("rust-browser")
+            .join("ruster")
     };
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)

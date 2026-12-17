@@ -2,7 +2,7 @@
 //! PC. The browser reads the first of these that exists:
 //!
 //! 1. the file named by `RUST_BROWSER_POLICY`;
-//! 2. `%ProgramData%\RustBrowser\policy.json`, for the whole PC (only an administrator
+//! 2. `%ProgramData%\Ruster\policy.json`, for the whole PC (only an administrator
 //!    can change it);
 //! 3. `policy.json` in the browser's data folder, for one user.
 //!
@@ -112,7 +112,7 @@ fn candidates() -> Vec<PathBuf> {
     if cfg!(windows)
         && let Some(dir) = std::env::var_os("ProgramData").filter(|p| !p.is_empty())
     {
-        paths.push(PathBuf::from(dir).join("RustBrowser").join("policy.json"));
+        paths.push(PathBuf::from(dir).join("Ruster").join("policy.json"));
     }
     if let Some(dir) = platform::data_dir() {
         paths.push(dir.join("policy.json"));

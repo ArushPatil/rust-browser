@@ -77,9 +77,9 @@ last tab of Focus, Bank or Private closes that mode and goes back to Everyday; t
 Everyday tab closes the window.
 
 - **Everyday**: the interface's WebView2 environment and profile
-  (`%LOCALAPPDATA%\RustBrowser\WebView2`). Ad blocking, tab sleep (2 min suspend, 30 min
+  (`%LOCALAPPDATA%\Ruster\WebView2`). Ad blocking, tab sleep (2 min suspend, 30 min
   close), SmartScreen, password saving, and extensions: each unpacked extension folder in
-  `%LOCALAPPDATA%\RustBrowser\Extensions` is loaded at start (WebView2's
+  `%LOCALAPPDATA%\Ruster\Extensions` is loaded at start (WebView2's
   AddBrowserExtension; a broken one is logged and skipped).
 - **Focus**: shares Everyday's environment and profile on purpose, so you stay signed in
   to work sites, but has its own tabs. Entering Focus starts a 50 minute session
@@ -87,7 +87,7 @@ Everyday tab closes the window.
   `RUST_BROWSER_FOCUS_BLOCK`; the toolbar shows minutes left with End/Start. Tabs suspend
   after 30 s and close after 10 min unused. Tabs on the same site get the same colour bar.
   Note: this is the one mode without separate storage; say if Focus should be sealed too.
-- **Bank**: its own WebView2 environment in `%LOCALAPPDATA%\RustBrowser\Sealed\Bank-<pid>`,
+- **Bank**: its own WebView2 environment in `%LOCALAPPDATA%\Ruster\Sealed\Bank-<pid>`,
   InPrivate (cookies and storage in memory only), no extensions, no password saving or
   autofill, no SmartScreen (the allowed list does that job, and bank addresses don't go to
   Microsoft), background networking off, no tab suspend or close. Only
@@ -152,7 +152,7 @@ before WebView2 loads it; the rules live in `crates/site-guard` (pure Rust, test
 ## Stage 4: signed Bank activity log and one policy file
 
 - **Activity log** (apps/browser/src/activity.rs): Bank mode writes
-  `%LOCALAPPDATA%\RustBrowser\Logs\bank-activity.log`, one line per event: log opened
+  `%LOCALAPPDATA%\Ruster\Logs\bank-activity.log`, one line per event: log opened
   (with the policy file and its SHA-256), unlocked or refused (and how), Bank opened,
   shown (screen capture blocked or not), left, closed and wiped, each page opened or
   stopped (host only, never the full address), clipboard cleared. Each line is
@@ -164,8 +164,8 @@ before WebView2 loads it; the rules live in `crates/site-guard` (pure Rust, test
   Check it with `browser.exe --verify-log` (or `--verify-log <file>`). On macOS the key
   is a plain file for now (Keychain later).
 - **Policy file** (apps/browser/src/policy.rs, example in `policy.example.json`): the
-  first found of `RUST_BROWSER_POLICY`, `%ProgramData%\RustBrowser\policy.json` (whole
-  PC, admin only), `%LOCALAPPDATA%\RustBrowser\policy.json`. It sets: Everyday's tab
+  first found of `RUST_BROWSER_POLICY`, `%ProgramData%\Ruster\policy.json` (whole
+  PC, admin only), `%LOCALAPPDATA%\Ruster\policy.json`. It sets: Everyday's tab
   sleep; Focus on or off, extra blocked sites, minutes; Bank on or off, Windows Hello
   (`ask`/`require`/`off`), unlock minutes, extra sites or `only_these_sites` (a bank can
   limit Bank mode to its own sites), screen-capture hiding, clipboard seconds, the
@@ -198,7 +198,7 @@ they are in git history (commit 71aedab and earlier) if ever needed.
 
 - One WebView2 environment for the whole window: the toolbar and every tab share one
   browser process and its GPU, network and renderer processes, instead of each tab
-  starting its own. The profile lives in the data folder (`%LOCALAPPDATA%\RustBrowser\WebView2`).
+  starting its own. The profile lives in the data folder (`%LOCALAPPDATA%\Ruster\WebView2`).
 - A tab you switch away from is hidden and told to use little memory (WebView2's low
   memory target), so its renderer trims caches straight away.
 - After 2 minutes hidden it is suspended: its scripts and timers stop and it uses no CPU
@@ -212,7 +212,7 @@ they are in git history (commit 71aedab and earlier) if ever needed.
 - Every 5 minutes the log gets a `Memory:` line with the total private memory and working
   set of the browser and all its WebView2 processes, and the tab count.
 - Release build: thin LTO, one codegen unit, symbols stripped, panic=abort. The Windows
-  release build opens no console window and logs to `%LOCALAPPDATA%\RustBrowser\browser.log`.
+  release build opens no console window and logs to `%LOCALAPPDATA%\Ruster\browser.log`.
 
 ## What else changed in round 4
 
@@ -246,8 +246,8 @@ they are in git history (commit 71aedab and earlier) if ever needed.
 
 000. Log and policy: open Bank, visit a bank and a blocked site, close Bank, then run
      `browser.exe --verify-log` (all lines good). Change a host in
-     `%LOCALAPPDATA%\RustBrowser\Logs\bank-activity.log` and run it again (caught).
-     Copy `policy.example.json` to `%LOCALAPPDATA%\RustBrowser\policy.json` and restart:
+     `%LOCALAPPDATA%\Ruster\Logs\bank-activity.log` and run it again (caught).
+     Copy `policy.example.json` to `%LOCALAPPDATA%\Ruster\policy.json` and restart:
      Private is refused, Bank needs Windows Hello and opens only Kotak and Razorpay, and
      lookalike warnings have no "Open anyway".
 00. Bank protection: open Bank mode (Windows Hello asks; cancel it and Bank stays shut,
@@ -261,18 +261,18 @@ they are in git history (commit 71aedab and earlier) if ever needed.
    Everyday tabs are still there when you switch back.
 2. Bank: type youtube.com (stopped, notice, "Open in Everyday" works); open a bank from the
    page; copy text, wait 30 s, paste elsewhere (empty). Close Bank's last tab, then check
-   `%LOCALAPPDATA%\RustBrowser\Sealed` is empty after a few seconds.
+   `%LOCALAPPDATA%\Ruster\Sealed` is empty after a few seconds.
 3. Private: sign in somewhere, close Private, open it again: signed out.
 4. Focus: youtube.com is stopped; End lets it through; two tabs of one site share a colour.
 5. Put an unpacked extension (a folder with manifest.json) in
-   `%LOCALAPPDATA%\RustBrowser\Extensions` and restart: it works in Everyday, not in Bank.
+   `%LOCALAPPDATA%\Ruster\Extensions` and restart: it works in Everyday, not in Bank.
 
 ## What to test on Windows (round 4)
 
 1. Download `browser-windows` from the latest Actions run on `browser-ui` and run
    `browser.exe`.
 2. Everyday sites, a bank or company sign-in, YouTube full screen, a Google sign-in pop-up.
-3. Memory: open 10 tabs, note Task Manager's "Rust Browser" group (or the `Memory:` log
+3. Memory: open 10 tabs, note Task Manager's "Ruster" group (or the `Memory:` log
    lines), close 9, wait a minute, note again. Then leave 10 tabs open for 5 minutes and
    check that background tabs show as suspended in Task Manager's Efficiency column.
 4. Idle CPU with a few tabs open and the window minimized: should be near 0%.

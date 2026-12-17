@@ -240,11 +240,11 @@ pub fn new_tab_url_with(mode: Mode, bookmarks: &[crate::bookmarks::Bookmark]) ->
     let html = match mode {
         Mode::Everyday => search,
         Mode::Focus => search.replace(
-            "<h1>Rust Browser</h1>",
+            "<h1>Ruster</h1>",
             "<h1>Focus</h1><p>Distracting sites are blocked while the timer runs.</p>",
         ),
         Mode::Private => search.replace(
-            "<h1>Rust Browser</h1>",
+            "<h1>Ruster</h1>",
             "<h1>Private</h1><p>Nothing from Private mode is kept after you close it.</p>",
         ),
         Mode::Bank => BANK_TAB_HTML.to_owned(),
@@ -288,18 +288,19 @@ svg{width:44px;height:44px;fill:none;stroke:var(--warn);stroke-width:1.8;stroke-
 h1{font-size:24px;font-weight:600;margin:18px 0 10px}
 p{line-height:1.55;margin:0 0 10px}
 .hint{color:var(--muted);font-size:14px}
-</style></head><body><main><svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19z"/><path d="M12 10v4.5M12 17.5v.01"/></svg><h1>Rust Browser stopped this page</h1><p>{reason}</p>{hint}</main></body></html>"#;
+</style></head><body><main><svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19z"/><path d="M12 10v4.5M12 17.5v.01"/></svg><h1>Ruster stopped this page</h1><p>{reason}</p>{hint}</main></body></html>"#;
 
 /// True for the new tab page, whose address the address bar leaves empty.
 pub fn is_new_tab(url: &str) -> bool {
     url.starts_with("data:text/html;charset=utf-8,") && url.contains("rust-browser-new-tab")
 }
 
-const NEW_TAB_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="rust-browser-new-tab"><title>New tab</title><style>
+const NEW_TAB_HTML: &str = r##"<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="rust-browser-new-tab"><title>New tab</title><style>
 :root{color-scheme:light dark;--bg:#f6f7f9;--fg:#1f2328;--muted:#656d76;--box:#fff;--line:#d8dde3;--accent:#0b6bcb;--tile:#eef1f4}
 @media (prefers-color-scheme:dark){:root{--bg:#1b1c20;--fg:#e6e7ea;--muted:#9aa0a8;--box:#26272c;--line:#3a3c43;--accent:#5aa2ff;--tile:#2b2d33}}
 html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:16px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
 main{display:flex;flex-direction:column;align-items:center;padding-top:18vh;min-height:70%}
+.logo{width:64px;height:64px;margin-bottom:12px}
 h1{font-weight:600;font-size:30px;margin:0 0 26px;letter-spacing:-.4px}
 form{width:min(600px,88%);position:relative}
 form svg{position:absolute;left:18px;top:50%;transform:translateY(-50%);width:18px;height:18px;fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round}
@@ -312,7 +313,7 @@ nav a:hover{background:var(--tile)}
 nav i{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:var(--tile);font-style:normal;font-weight:600;font-size:18px;color:var(--accent)}
 nav a:hover i{background:var(--box)}
 nav span{max-width:88px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-</style></head><body><main><h1>Rust Browser</h1><form action="https://www.google.com/search" method="get"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg><input name="q" placeholder="Search Google" autocomplete="off"></form><!--tiles--></main></body></html>"#;
+</style></head><body><main><svg class="logo" viewBox="0 0 1024 1024" aria-hidden="true"><defs><linearGradient id="rg" x1="0" y1="0" x2=".55" y2="1"><stop offset="0" stop-color="#f7803e"/><stop offset="1" stop-color="#a82812"/></linearGradient><mask id="rh"><rect width="1024" height="1024" fill="#fff"/><rect x="514" y="354" width="156" height="106" rx="53" fill="#000"/><rect x="514" y="354" width="40" height="106" fill="#000"/></mask></defs><rect x="64" y="64" width="896" height="896" rx="220" fill="url(#rg)"/><g fill="#fff" mask="url(#rh)"><rect x="402" y="242" width="112" height="540"/><rect x="402" y="242" width="380" height="330" rx="165"/><rect x="402" y="242" width="200" height="112"/><rect x="402" y="460" width="200" height="112"/><path d="M552 471h132l158 311H710z"/></g><g fill="#fff" fill-opacity=".75"><rect x="246" y="312" width="110" height="48" rx="24"/><rect x="186" y="457" width="170" height="48" rx="24"/><rect x="246" y="602" width="110" height="48" rx="24"/></g></svg><h1>Ruster</h1><form action="https://www.google.com/search" method="get"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg><input name="q" placeholder="Search Google" autocomplete="off"></form><!--tiles--></main></body></html>"##;
 
 const BANK_TAB_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="rust-browser-new-tab"><title>Bank mode</title><style>
 :root{color-scheme:light dark;--bg:#f3f8f4;--fg:#1f2328;--box:#fff;--line:#cfe0d3;--accent:#1a7f37}

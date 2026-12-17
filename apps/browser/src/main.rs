@@ -43,7 +43,7 @@ fn main() -> Result<()> {
     }
     let timing = first.as_deref() == Some("--startup-time");
     let start = first.filter(|_| !timing).map(|text| address::parse(&text));
-    log::info!("Rust Browser {} starting", env!("CARGO_PKG_VERSION"));
+    log::info!("Ruster {} starting", env!("CARGO_PKG_VERSION"));
 
     let event_loop = EventLoop::<app::UserEvent>::with_user_event().build()?;
     let mut app = app::App::new(start, event_loop.create_proxy());
@@ -55,11 +55,10 @@ fn main() -> Result<()> {
     if let Err(error) = &result {
         log::error!("{error:#}");
         log::logger().flush();
-        let mut text =
-            format!("Rust Browser couldn't start or stopped with an error:\n\n{error:#}");
+        let mut text = format!("Ruster couldn't start or stopped with an error:\n\n{error:#}");
         if format!("{error:#}").to_lowercase().contains("webview") {
             text.push_str(
-                "\n\nRust Browser needs the Microsoft Edge WebView2 Runtime, which Windows 10 \
+                "\n\nRuster needs the Microsoft Edge WebView2 Runtime, which Windows 10 \
                  and 11 usually include. If it's missing, install it from Microsoft's \
                  WebView2 page, then try again.",
             );
@@ -70,7 +69,7 @@ fn main() -> Result<()> {
                 dir.join("browser.log").display()
             ));
         }
-        platform::show_error("Rust Browser", &text);
+        platform::show_error("Ruster", &text);
     }
     result
 }
@@ -161,7 +160,7 @@ fn self_test(
     init_logging(Some(report.with_extension("log")));
     log_panics();
     log::info!(
-        "Rust Browser {} self-test{}; throwaway data in {}",
+        "Ruster {} self-test{}; throwaway data in {}",
         env!("CARGO_PKG_VERSION"),
         if low_memory { " (low memory)" } else { "" },
         data_dir.display()

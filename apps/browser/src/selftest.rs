@@ -91,7 +91,7 @@ const STEP_LIMIT: Duration = Duration::from_secs(150);
 /// Sets up the throwaway profile and short timers (the real timers for the low-memory
 /// checks). Call before anything reads them.
 pub fn prepare(low_memory: bool) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rust-browser-selftest-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("ruster-selftest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     // SAFETY: called first thing in `main`, before any other thread exists.
@@ -904,7 +904,7 @@ impl SelfTest {
         };
         let file = PathBuf::from(home)
             .join("Downloads")
-            .join(format!("rust-browser-selftest-{}.txt", std::process::id()));
+            .join(format!("ruster-selftest-{}.txt", std::process::id()));
         match self.stage {
             0 => {
                 let _ = std::fs::remove_file(&file);
@@ -1642,10 +1642,8 @@ fn answer(mut stream: TcpStream) {
         let name: String = n.chars().filter(char::is_ascii_digit).collect();
         (
             "text/plain",
-            format!(
-                "Content-Disposition: attachment; filename=\"rust-browser-selftest-{name}.txt\"\r\n"
-            ),
-            "downloaded by the Rust Browser self-test\n".to_owned(),
+            format!("Content-Disposition: attachment; filename=\"ruster-selftest-{name}.txt\"\r\n"),
+            "downloaded by the Ruster self-test\n".to_owned(),
         )
     } else {
         let n = if path == "/privacy" {

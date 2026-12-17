@@ -13,12 +13,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName",      "Rust Browser"
-      VALUE "FileDescription",  "Rust Browser"
+      VALUE "CompanyName",      "Ruster"
+      VALUE "FileDescription",  "Ruster"
       VALUE "FileVersion",      VERSION_TEXT
-      VALUE "InternalName",     "RustBrowser"
-      VALUE "OriginalFilename", "RustBrowser.exe"
-      VALUE "ProductName",      "Rust Browser"
+      VALUE "InternalName",     "Ruster"
+      VALUE "OriginalFilename", "Ruster.exe"
+      VALUE "ProductName",      "Ruster"
       VALUE "ProductVersion",   VERSION_TEXT
     END
   END

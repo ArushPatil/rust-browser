@@ -39,7 +39,7 @@ others stay open in the background (a dot on their button) until their last tab 
 
 | Mode | What it does |
 |---|---|
-| Everyday | the normal browser: ad and tracker blocking, tab sleep, extensions from `%LOCALAPPDATA%\RustBrowser\Extensions`, SmartScreen |
+| Everyday | the normal browser: ad and tracker blocking, tab sleep, extensions from `%LOCALAPPDATA%\Ruster\Extensions`, SmartScreen |
 | Focus | Everyday's sign-ins with its own tabs; blocks YouTube, Instagram, X, Reddit and the like for 50 minutes from entering; tabs sleep sooner; same-site tabs share a colour |
 | Bank | its own sealed WebView2 browser and folder, nothing kept on disk, no extensions or autofill, only banks and payment sites, copied text cleared after 30 seconds, folder deleted on close |
 | Private | a fresh sealed WebView2 browser each time, nothing kept on disk, folder deleted on close (Ctrl+Shift+N) |
@@ -68,11 +68,11 @@ unused; it reloads when picked. Closing a tab ends its renderer process. Details
 | `RUST_BROWSER_BANK_UNLOCK_MINUTES` | 5 | how long Bank stays unlocked while another mode shows |
 | `RUST_BROWSER_POLICY` | none | a policy file to use (see `policy.example.json`); it wins over these settings |
 
-A policy file (`%ProgramData%\RustBrowser\policy.json` for the whole PC, or
+A policy file (`%ProgramData%\Ruster\policy.json` for the whole PC, or
 `policy.json` in the data folder) sets each mode's rules; see `policy.example.json`.
 Bank mode keeps a signed activity log in `Logs\bank-activity.log`; check it with
 `browser --verify-log`.
-| `RUST_LOG` | info | log detail; a Windows release build logs to `%LOCALAPPDATA%\RustBrowser\browser.log` |
+| `RUST_LOG` | info | log detail; a Windows release build logs to `%LOCALAPPDATA%\Ruster\browser.log` |
 
 Ads and trackers are blocked with Brave's adblock-rust and the EasyList and EasyPrivacy
 lists, which download on first run and every 4 days.
