@@ -110,6 +110,22 @@ fn memory_pressure() -> Option<u32> {
     Some(pressure)
 }
 
+/// What one open page holds on average, in percent of the memory the browser may use
+/// (its cap, or the PC's memory): the browser's memory over the pages in it. At least 1.
+fn page_cost_percent(open_pages: u64) -> Option<u32> {
+    let status = platform::memory_status()?;
+    let limit = status
+        .cap_bytes
+        .filter(|&cap| cap > 0)
+        .unwrap_or(status.total_bytes);
+    if limit == 0 {
+        return None;
+    }
+    let used = platform::snapshot_process_tree().ok()?.total_private_bytes;
+    let per_page = used / open_pages.max(1);
+    Some(((per_page.saturating_mul(100)).div_ceil(limit)).clamp(1, 25) as u32)
+}
+
 /// One open mode: its engine and its tabs.
 struct Space {
     mode: Mode,
@@ -872,10 +888,76 @@ impl Running {
         self.relieve(CRITICAL_LOAD);
     }
 
-    /// Before a tab opens or wakes: if memory is already fairly full, makes room first, so
-    /// the page has memory to load into.
+    /// Before a tab opens or wakes: makes room first, so the page has memory to load into.
+    ///
+    /// Memory figures lag behind what pages do, so this doesn't wait to see memory fill:
+    /// it reckons what one more page costs (what an open page holds on average) and, if
+    /// that would take memory past `PRESSURE_LOAD`, puts enough of the least used
+    /// background tabs to sleep first. The user picked the tab, so no gap applies.
     fn make_room(&mut self) {
-        self.relieve(PRESSURE_LOAD);
+        let Some(pressure) = memory_pressure() else {
+            return;
+        };
+        self.peak_pressure = self.peak_pressure.max(pressure);
+        let candidates = self.sleep_candidates();
+        // Pages in memory now: the background ones that could sleep, plus the one showing.
+        let open = candidates.len() as u64 + 1;
+        let cost = page_cost_percent(open).unwrap_or(5);
+        let target = PRESSURE_LOAD.saturating_sub(cost);
+        if pressure <= target {
+            return;
+        }
+        let need = pressure - target;
+        let take = need.div_ceil(cost.max(1)) as usize;
+        let slept = self.sleep_these(candidates.into_iter().take(take));
+        if slept > 0 {
+            self.last_relief = Some(Instant::now());
+            log::info!(
+                "{slept} tabs put to sleep at {pressure}% memory to make room for a page (about {cost}% each)"
+            );
+        }
+    }
+
+    /// Background tabs that may be put to sleep for memory, least recently used first:
+    /// (last used, which space: 0 the one showing, then parked ones, tab id). Bank's tabs
+    /// never sleep, and neither does the tab showing.
+    fn sleep_candidates(&self) -> Vec<(Instant, usize, u64)> {
+        let active = self.space.tabs.active().map(|tab| tab.id);
+        let mut candidates: Vec<(Instant, usize, u64)> = Vec::new();
+        let spaces = std::iter::once(&self.space).chain(self.parked.iter());
+        for (index, space) in spaces.enumerate() {
+            if space.sleep_after.is_none() {
+                continue;
+            }
+            for tab in space.tabs.iter() {
+                if tab.asleep || (index == 0 && Some(tab.id) == active) {
+                    continue;
+                }
+                candidates.push((tab.last_active, index, tab.id));
+            }
+        }
+        candidates.sort();
+        candidates
+    }
+
+    /// Puts these tabs to sleep and hands their memory back. Returns how many slept.
+    fn sleep_these(&mut self, tabs: impl Iterator<Item = (Instant, usize, u64)>) -> usize {
+        let mut slept = 0;
+        for (_, index, id) in tabs {
+            let done = match index {
+                0 => self.space.put_to_sleep(id, false),
+                i => self.parked[i - 1].put_to_sleep(id, true),
+            };
+            if done {
+                slept += 1;
+            }
+        }
+        if slept > 0 {
+            self.tabs_slept_for_memory += slept;
+            self.space.keep_active_shown();
+            platform::release_free_memory();
+        }
+        slept
     }
 
     fn relieve(&mut self, threshold: u32) {
@@ -897,43 +979,16 @@ impl Running {
             self.under_pressure = true;
             log::warn!("memory is {pressure}% full; putting background tabs to sleep");
         }
-        // (last used, which space: 0 the one showing, then parked ones, tab id)
-        let active = self.space.tabs.active().map(|tab| tab.id);
-        let mut candidates: Vec<(Instant, usize, u64)> = Vec::new();
-        let spaces = std::iter::once(&self.space).chain(self.parked.iter());
-        for (index, space) in spaces.enumerate() {
-            if space.sleep_after.is_none() {
-                continue;
-            }
-            for tab in space.tabs.iter() {
-                if tab.asleep || (index == 0 && Some(tab.id) == active) {
-                    continue;
-                }
-                candidates.push((tab.last_active, index, tab.id));
-            }
-        }
-        candidates.sort();
+        let candidates = self.sleep_candidates();
         let take = if emergency {
             candidates.len()
         } else {
             candidates.len().div_ceil(3)
         };
-        let mut slept = 0;
-        for (_, index, id) in candidates.into_iter().take(take) {
-            let done = match index {
-                0 => self.space.put_to_sleep(id, false),
-                i => self.parked[i - 1].put_to_sleep(id, true),
-            };
-            if done {
-                slept += 1;
-            }
-        }
+        let slept = self.sleep_these(candidates.into_iter().take(take));
         self.last_relief = Some(Instant::now());
         if slept > 0 {
             log::info!("{slept} tabs put to sleep at {pressure}% memory");
-            self.tabs_slept_for_memory += slept;
-            self.space.keep_active_shown();
-            platform::release_free_memory();
         }
     }
 
