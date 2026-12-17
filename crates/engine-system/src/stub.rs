@@ -34,6 +34,9 @@ impl SystemEngine {
     ) -> Result<Self, EngineError> {
         Err(UNSUPPORTED)
     }
+
+    /// Does nothing on this platform.
+    pub fn set_filter_hooks(&mut self, _hooks: engine_api::FilterHooks) {}
 }
 
 impl Engine for SystemEngine {

@@ -14,8 +14,16 @@ mod ui;
 use anyhow::Result;
 use winit::event_loop::EventLoop;
 
+/// The default log filter. Servo logs every CSS rule it can't parse and every icon it can't
+/// decode, which buries the browser's own messages; those go quiet unless asked for with
+/// `RUST_LOG`. Webrender's "missing optimized shader" lines are expected on Windows (it only
+/// ships optimized shaders for GLES) and harmless.
+const LOG_FILTER: &str = "info,script::dom::window=warn,net::image_cache=error,\
+    script::event_loop::document_loader=error,webrender::device::gl=error,\
+    webrender::shade=error,style=warn";
+
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(LOG_FILTER)).init();
     let start = std::env::args().nth(1).map(|text| address::parse(&text));
     engine_servo::install_crypto_provider();
 

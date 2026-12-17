@@ -14,8 +14,11 @@
 mod chrome;
 #[cfg(any(windows, target_os = "macos"))]
 mod imp;
+mod keys;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod stub;
+#[cfg(windows)]
+mod win;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub use chrome::*;

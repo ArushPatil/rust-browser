@@ -1,0 +1,17 @@
+[package]
+name = "content-filter"
+description = "Ad and tracker blocking with Brave's adblock-rust engine, shared by both page engines."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+adblock = "0.13.7"
+log.workspace = true
+platform.workspace = true
+serde_json.workspace = true
+ureq = "3.6"
+
+[lints]
+workspace = true

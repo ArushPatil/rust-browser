@@ -42,10 +42,43 @@ pub fn snapshot_process_tree() -> Result<MemorySnapshot, String> {
     {
         windows_impl::snapshot_process_tree()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
-        Err("memory measurement is only implemented on Windows".to_owned())
+        linux_snapshot()
     }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Err("memory measurement is only implemented on Windows and Linux".to_owned())
+    }
+}
+
+/// Linux, for testing on build machines: our own process only (Servo runs in-process).
+/// `private_bytes` is resident anonymous memory, the closest match to Private Bytes.
+#[cfg(target_os = "linux")]
+fn linux_snapshot() -> Result<MemorySnapshot, String> {
+    let status = std::fs::read_to_string("/proc/self/status").map_err(|e| e.to_string())?;
+    let kib = |name: &str| -> u64 {
+        status
+            .lines()
+            .find(|line| line.starts_with(name))
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0)
+            * 1024
+    };
+    let process = ProcessMemory {
+        pid: std::process::id(),
+        parent_pid: 0,
+        name: "self".to_owned(),
+        private_bytes: kib("RssAnon:"),
+        working_set_bytes: kib("VmRSS:"),
+    };
+    Ok(MemorySnapshot {
+        total_private_bytes: process.private_bytes,
+        total_working_set_bytes: process.working_set_bytes,
+        processes: vec![process],
+        system_commit_bytes: 0,
+    })
 }
 
 /// Gives keyboard focus to a child window (Servo's area) inside our main window.
@@ -62,6 +95,76 @@ pub fn focus_child_window(window: raw_window_handle::RawWindowHandle) -> bool {
         let _ = window;
         false
     }
+}
+
+/// How full the computer's physical memory is, in percent (0 to 100), or `None` where
+/// this isn't implemented. The browser puts background tabs to sleep sooner when it's high.
+pub fn memory_load_percent() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        windows_impl::memory_load_percent()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let field = |name: &str| -> Option<u64> {
+            meminfo
+                .lines()
+                .find(|line| line.starts_with(name))?
+                .split_whitespace()
+                .nth(1)?
+                .parse()
+                .ok()
+        };
+        let total = field("MemTotal:")?;
+        let available = field("MemAvailable:")?;
+        (total > 0).then(|| (100 - available.min(total) * 100 / total) as u32)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Hands memory the allocator is holding but no longer using back to the system. Freed
+/// memory otherwise stays counted against the browser after tabs close: the Windows heap
+/// and glibc's malloc keep it for reuse. Cheap enough to call after closing tabs.
+pub fn release_free_memory() {
+    #[cfg(windows)]
+    windows_impl::release_free_memory();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc's malloc_trim only walks the allocator's own free lists.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
+/// The folder for the browser's caches (HTTP cache, ad block lists), created if needed.
+/// `%LOCALAPPDATA%\RustBrowser\Cache` on Windows, `~/Library/Caches/RustBrowser` on macOS,
+/// `$XDG_CACHE_HOME/rust-browser` (or `~/.cache/rust-browser`) elsewhere.
+pub fn cache_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let env = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let dir = if cfg!(windows) {
+        env("LOCALAPPDATA")?.join("RustBrowser").join("Cache")
+    } else if cfg!(target_os = "macos") {
+        env("HOME")?.join("Library/Caches/RustBrowser")
+    } else {
+        env("XDG_CACHE_HOME")
+            .or_else(|| env("HOME").map(|home| home.join(".cache")))?
+            .join("rust-browser")
+    };
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 /// Formats bytes as mebibytes with one decimal, for logs.

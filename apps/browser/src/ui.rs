@@ -39,9 +39,35 @@ pub enum Command {
     SwitchEngine,
     /// Give keyboard focus back to the page (Escape in the address bar).
     FocusPage,
+    /// Put keyboard focus in the address bar (Ctrl+L from a page).
+    FocusAddress,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
 }
 
 impl Command {
+    /// The command for a browser shortcut, whichever engine or window saw the key.
+    pub fn for_shortcut(shortcut: engine_api::Shortcut) -> Self {
+        use engine_api::Shortcut as S;
+        match shortcut {
+            S::NewTab => Self::NewTab,
+            S::CloseTab => Self::CloseTab { id: None },
+            S::Reload => Self::Reload,
+            S::FocusAddress => Self::FocusAddress,
+            S::NextTab => Self::NextTab,
+            S::PrevTab => Self::PrevTab,
+            S::Back => Self::Back,
+            S::Forward => Self::Forward,
+            S::TabAt(index) => Self::ActivateIndex {
+                index: usize::from(index),
+            },
+            S::ZoomIn => Self::ZoomIn,
+            S::ZoomOut => Self::ZoomOut,
+            S::ZoomReset => Self::ZoomReset,
+        }
+    }
+
     pub fn parse(message: &str) -> Option<Self> {
         match serde_json::from_str(message) {
             Ok(command) => Some(command),
@@ -62,6 +88,12 @@ pub struct TabView {
     pub engine: &'static str,
     pub active: bool,
     pub crashed: bool,
+    /// The site's icon as an image URL, when the engine found one.
+    pub favicon: Option<String>,
+    /// Closed to save memory; it reopens when someone picks it.
+    pub asleep: bool,
+    /// Why the tab is in its engine, for the tooltip on its engine dot.
+    pub reason: String,
 }
 
 /// Everything the interface shows. Sent whole whenever any of it changes.
@@ -78,6 +110,12 @@ pub struct State {
     pub engine: &'static str,
     /// What the system webview is called on this OS, for the engine button.
     pub system_name: &'static str,
+    /// Why the active tab is in its engine, for the engine button's tooltip.
+    pub engine_reason: String,
+    /// The active tab's id, so the interface can tell when the tab changes.
+    pub active_id: u64,
+    /// The active tab's zoom in percent; 100 hides the zoom button.
+    pub zoom: u32,
 }
 
 impl State {
@@ -164,6 +202,9 @@ mod tests {
                 engine: "servo",
                 active: true,
                 crashed: false,
+                favicon: None,
+                asleep: false,
+                reason: String::new(),
             }],
             address: String::new(),
             can_go_back: false,
@@ -171,10 +212,34 @@ mod tests {
             loading: false,
             engine: "servo",
             system_name: SYSTEM_NAME,
+            engine_reason: String::new(),
+            active_id: 1,
+            zoom: 100,
         };
         let script = state.script();
         assert!(script.starts_with("window.ui && window.ui.update({"));
         assert!(script.contains(r#"\"hi\""#));
         assert!(script.contains("canGoBack"));
+        assert!(script.contains("activeId"));
+    }
+
+    #[test]
+    fn zoom_and_focus_commands_parse() {
+        assert_eq!(
+            Command::parse(r#"{"cmd":"zoom_in"}"#),
+            Some(Command::ZoomIn)
+        );
+        assert_eq!(
+            Command::parse(r#"{"cmd":"zoom_reset"}"#),
+            Some(Command::ZoomReset)
+        );
+        assert_eq!(
+            Command::parse(r#"{"cmd":"focus_address"}"#),
+            Some(Command::FocusAddress)
+        );
+        assert_eq!(
+            Command::for_shortcut(engine_api::Shortcut::TabAt(8)),
+            Command::ActivateIndex { index: 8 }
+        );
     }
 }

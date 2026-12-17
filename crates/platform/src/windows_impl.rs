@@ -143,3 +143,24 @@ pub(crate) fn focus_child_window(window: raw_window_handle::RawWindowHandle) -> 
     // window of this thread; the handle comes from a live winit window.
     unsafe { SetFocus(Some(hwnd)) }.is_ok()
 }
+
+pub(crate) fn memory_load_percent() -> Option<u32> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `status` is a valid MEMORYSTATUSEX with `dwLength` set, as the call requires.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some(status.dwMemoryLoad)
+}
+
+pub(crate) fn release_free_memory() {
+    use windows::Win32::System::Memory::{GetProcessHeap, HEAP_FLAGS, HeapCompact};
+    // SAFETY: plain Win32 calls on our own process heap, which lives as long as the process.
+    unsafe {
+        if let Ok(heap) = GetProcessHeap() {
+            HeapCompact(heap, HEAP_FLAGS(0));
+        }
+    }
+}

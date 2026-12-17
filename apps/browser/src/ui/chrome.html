@@ -68,9 +68,17 @@
   }
   .tab:hover { background: var(--tab-hover); }
   .tab.active { background: var(--tab-active); }
+  .tab .mark { position: relative; width: 16px; height: 16px; flex: none;
+               display: grid; place-items: center; }
+  .tab .mark img { width: 16px; height: 16px; border-radius: 3px; display: block; }
   .tab .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-  .tab .dot.servo { background: var(--servo); }
-  .tab .dot.system { background: var(--system); }
+  .tab .dot.servo, .tab .badge.servo { background: var(--servo); }
+  .tab .dot.system, .tab .badge.system { background: var(--system); }
+  /* The engine shows as a small dot on the site's icon. */
+  .tab .badge { position: absolute; right: -2px; bottom: -2px; width: 7px; height: 7px;
+                border-radius: 50%; box-shadow: 0 0 0 1.5px var(--strip); }
+  .tab.active .badge { box-shadow: 0 0 0 1.5px var(--tab-active); }
+  .tab.asleep .title, .tab.asleep .mark { opacity: .55; }
   .tab .spin {
     width: 12px; height: 12px; flex: none; border-radius: 50%;
     border: 2px solid var(--line); border-top-color: var(--accent);
@@ -124,6 +132,12 @@
   #engine:hover { background: var(--hover); color: var(--text); }
   #engine:active { background: var(--press); }
   #engine .dot { width: 8px; height: 8px; border-radius: 50%; }
+  #zoom {
+    height: 28px; padding: 0 10px; margin-right: 4px; border-radius: 14px; color: var(--muted);
+    font-weight: 500; border: 1px solid var(--line);
+  }
+  #zoom:hover { background: var(--hover); color: var(--text); }
+  #zoom[hidden] { display: none; }
   #engine.servo .dot { background: var(--servo); }
   #engine.system .dot { background: var(--system); }
 </style>
@@ -147,6 +161,7 @@
     </button>
     <input id="address" spellcheck="false" autocomplete="off"
            placeholder="Search or type a web address">
+    <button id="zoom" title="Reset zoom (Ctrl+0)" hidden>100%</button>
     <button id="engine" class="servo" title="">
       <span class="dot"></span><span id="engine-name">Servo</span>
     </button>
@@ -159,8 +174,42 @@
   const tabsEl = $("tabs"), address = $("address"), engineBtn = $("engine");
   let state = null;
   let editing = false;
+  // The tab the address bar last showed, and whether it was emptied for a new tab.
+  let shownTab = null;
+  let emptied = false;
 
   const closeIcon = '<svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg>';
+
+  // The tab's mark: a spinner while loading, else the site's icon with a small engine dot,
+  // else just the engine dot. Rebuilt only when it changes, so icons don't flicker.
+  function setMark(mark, tab) {
+    const icon = tab.loading ? null : (tab.favicon || null);
+    const key = tab.loading ? "spin" : (icon ? "icon " + tab.engine + " " + icon : "dot " + tab.engine);
+    if (mark.dataset.key === key) return;
+    mark.dataset.key = key;
+    mark.textContent = "";
+    if (tab.loading) {
+      mark.className = "spin";
+      return;
+    }
+    if (!icon) {
+      mark.className = "dot " + tab.engine;
+      return;
+    }
+    mark.className = "mark";
+    const img = document.createElement("img");
+    img.alt = "";
+    img.referrerPolicy = "no-referrer";
+    // A missing or broken icon falls back to the engine dot.
+    img.addEventListener("error", () => {
+      mark.className = "dot " + tab.engine;
+      mark.textContent = "";
+    });
+    img.src = icon;
+    const badge = document.createElement("span");
+    badge.className = "badge " + tab.engine;
+    mark.append(img, badge);
+  }
 
   function renderTabs() {
     // Reuse elements by id so hover and close buttons don't flicker on every update.
@@ -195,11 +244,14 @@
         });
       }
       const [mark, title] = el.children;
-      mark.className = tab.loading ? "spin" : "dot " + tab.engine;
+      setMark(mark, tab);
       title.textContent = tab.title;
       title.classList.toggle("crashed", tab.crashed);
-      el.title = tab.title;
+      el.title = tab.title + "\n" + (tab.asleep
+        ? "Asleep to save memory. Click to reopen it."
+        : tab.reason);
       el.classList.toggle("active", tab.active);
+      el.classList.toggle("asleep", tab.asleep);
       el.setAttribute("aria-selected", tab.active ? "true" : "false");
       if (tabsEl.children[index] !== el) tabsEl.insertBefore(el, tabsEl.children[index] || null);
     });
@@ -212,23 +264,51 @@
     renderTabs();
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
-    if (!editing) address.value = state.address;
+    if (state.activeId !== shownTab) {
+      // Another tab: its own address replaces whatever the bar held, even mid-edit,
+      // unless the bar was just emptied for a new tab.
+      shownTab = state.activeId;
+      if (emptied) {
+        emptied = false;
+      } else {
+        address.value = state.address;
+        if (document.activeElement === address) address.select();
+      }
+    } else if (!editing) {
+      address.value = state.address;
+    }
     const system = state.engine === "system";
     engineBtn.className = state.engine;
     $("engine-name").textContent = system ? state.systemName : "Servo";
-    engineBtn.title = system
-      ? `This page is shown by ${state.systemName}. Click to try it in Servo.`
-      : `This page is shown by Servo. Click to show it with ${state.systemName} instead.`;
+    engineBtn.title = (state.engineReason ? state.engineReason + "\n" : "") + (system
+      ? `Click to try this page in Servo.`
+      : `Click to show this page with ${state.systemName} instead.`);
+    const zoom = $("zoom");
+    zoom.hidden = state.zoom === 100;
+    zoom.textContent = state.zoom + "%";
   }
 
   window.ui = {
     update(next) { state = next; render(); },
-    focusAddress() {
+    focusAddress(empty) {
+      if (empty) {
+        address.value = "";
+        emptied = true;
+      }
       address.focus();
       address.select();
     },
   };
 
+  // When the page had the keyboard, a click here can leave keys going to the page (the
+  // window system moves focus between the two views late). Ask the browser to move the
+  // keyboard here first, then focus the bar.
+  address.addEventListener("mousedown", (e) => {
+    if (document.activeElement !== address) {
+      e.preventDefault();
+      send({ cmd: "focus_address" });
+    }
+  });
   address.addEventListener("focus", () => { editing = true; address.select(); });
   address.addEventListener("blur", () => {
     editing = false;
@@ -254,6 +334,7 @@
   $("forward").addEventListener("click", () => send({ cmd: "forward" }));
   $("reload").addEventListener("click", () => send({ cmd: "reload" }));
   engineBtn.addEventListener("click", () => send({ cmd: "switch_engine" }));
+  $("zoom").addEventListener("click", () => send({ cmd: "zoom_reset" }));
   // Double-click on empty tab strip space opens a tab, as in other browsers.
   $("strip").addEventListener("dblclick", (e) => {
     if (e.target === $("strip") || e.target === tabsEl) send({ cmd: "new_tab" });
@@ -271,6 +352,11 @@
     else if (ctrl && e.key === "Tab") message = { cmd: e.shiftKey ? "prev_tab" : "next_tab" };
     else if (e.altKey && e.key === "ArrowLeft") message = { cmd: "back" };
     else if (e.altKey && e.key === "ArrowRight") message = { cmd: "forward" };
+    else if (ctrl && e.key === "PageDown") message = { cmd: "next_tab" };
+    else if (ctrl && e.key === "PageUp") message = { cmd: "prev_tab" };
+    else if (ctrl && (e.key === "=" || e.key === "+")) message = { cmd: "zoom_in" };
+    else if (ctrl && (e.key === "-" || e.key === "_")) message = { cmd: "zoom_out" };
+    else if (ctrl && e.key === "0") message = { cmd: "zoom_reset" };
     else if (ctrl && /^[1-9]$/.test(e.key)) message = { cmd: "activate_index", index: Number(e.key) - 1 };
     if (message) { e.preventDefault(); send(message); }
   });

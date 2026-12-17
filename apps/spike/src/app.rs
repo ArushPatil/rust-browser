@@ -246,6 +246,10 @@ impl App {
                 Rc::new(move || redraw_window.request_redraw()),
             )
             .map_err(|e| anyhow!("starting Servo: {e}"))?;
+            // Measure with the ad blocker on, as the browser runs.
+            engine.set_content_filter(Rc::new(std::cell::RefCell::new(
+                content_filter::Filter::load(),
+            )));
             (Some(window), Some(engine))
         } else {
             (None, None)
@@ -387,6 +391,21 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.scenario.is_some() {
             self.step_scenario(event_loop);
+        }
+        // A Servo draw that was put off to keep to the display's frame rate.
+        if let Some(running) = &self.running
+            && let (Some(servo), Some(window)) = (&running.servo, &running.servo_window)
+            && let Some(due) = servo.paint_due()
+        {
+            if due <= Instant::now() {
+                window.request_redraw();
+            } else {
+                let wake = match event_loop.control_flow() {
+                    ControlFlow::WaitUntil(until) => until.min(due),
+                    _ => due,
+                };
+                event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
+            }
         }
     }
 

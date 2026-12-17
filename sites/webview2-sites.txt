@@ -11,6 +11,8 @@ spotify.com
 figma.com
 netflix.com
 stackoverflow.com
+# Didn't load at all in Servo in the step 2 test (Dec 17, 2026).
+weather.com
 # Only partly worked in Servo in the same test.
 amazon.in
 flipkart.com

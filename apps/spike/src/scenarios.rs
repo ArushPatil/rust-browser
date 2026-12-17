@@ -110,9 +110,36 @@ enum MemoryPhase {
     SettleAll {
         until: Instant,
     },
+    /// Waits for Servo's last memory report, which arrives on another thread.
+    Finishing {
+        until: Instant,
+    },
     SettleAfterClose {
         until: Instant,
     },
+}
+
+/// Logs Servo's own account of its memory, largest parts first, and saves it to
+/// `spike-results/servo-memory-<label>.txt`. The report arrives on another thread.
+fn servo_report(running: &Running, label: &'static str) {
+    let Some(servo) = running.servo.as_ref() else {
+        return;
+    };
+    servo.memory_report(move |lines| {
+        let text: String = lines
+            .iter()
+            .map(|line| format!("{:>12}  {}\n", platform::mib(line.bytes as u64), line.path))
+            .collect();
+        for line in text.lines().take(25) {
+            log::info!("servo memory ({label}): {line}");
+        }
+        let path = std::path::Path::new("spike-results").join(format!("servo-memory-{label}.txt"));
+        if let Err(error) =
+            std::fs::create_dir_all("spike-results").and_then(|()| std::fs::write(&path, text))
+        {
+            log::warn!("writing {}: {error}", path.display());
+        }
+    });
 }
 
 /// Opens N tabs, closes all but the first, and measures memory along the way.
@@ -299,11 +326,18 @@ impl Scenario for Memory {
                     return Ok(Step::Wait(*until));
                 }
                 self.take("all_tabs");
+                servo_report(running, "all_tabs");
                 let engine = running.engine(kind).context("engine not running")?;
                 for tab in self.tabs.iter().skip(1) {
                     engine.close_tab(*tab).map_err(|e| anyhow!("{e}"))?;
                 }
                 self.take("after_close_immediate");
+                if std::env::var_os("SPIKE_RELEASE_MEMORY").is_some()
+                    && let Some(servo) = running.servo.as_ref()
+                {
+                    servo.release_memory();
+                    self.take("after_release");
+                }
                 self.phase = MemoryPhase::SettleAfterClose {
                     until: now + self.options.settle,
                 };
@@ -314,7 +348,16 @@ impl Scenario for Memory {
                     return Ok(Step::Wait(*until));
                 }
                 self.take("after_close_settled");
+                servo_report(running, "after_close_settled");
                 self.write()?;
+                let until = now + Duration::from_secs(5);
+                self.phase = MemoryPhase::Finishing { until };
+                Ok(Step::Wait(until))
+            }
+            MemoryPhase::Finishing { until } => {
+                if now < *until {
+                    return Ok(Step::Wait(*until));
+                }
                 Ok(Step::Done)
             }
         }

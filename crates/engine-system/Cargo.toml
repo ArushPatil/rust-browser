@@ -16,5 +16,11 @@ serde_json.workspace = true
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 wry.workspace = true
 
+# WebView2 events wry doesn't expose (shortcuts inside pages, "is this page playing sound").
+# Same versions wry uses, so nothing is built twice.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { workspace = true, features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
 [lints]
 workspace = true

@@ -8,6 +8,31 @@
 //! Engines are single-threaded: they live on the UI thread and are not `Send`.
 
 use std::fmt;
+use std::rc::Rc;
+
+/// Says whether to stop a request: its URL, the page's URL and the kind of request.
+pub type BlockCheck = Rc<dyn Fn(&str, &str, &str) -> bool>;
+/// Makes a script that hides a page's ad boxes, from the page's URL.
+pub type SiteScript = Rc<dyn Fn(&str) -> Option<String>>;
+/// Makes a script that hides a page's ad boxes, from the page's URL and what
+/// [`FilterHooks::collect_script`] returned.
+pub type GenericScript = Rc<dyn Fn(&str, &str) -> Option<String>>;
+
+/// How an engine asks the shell's ad blocker about a page. The shell builds these from its
+/// one blocker, so every engine shares the same lists.
+#[derive(Clone)]
+pub struct FilterHooks {
+    /// Whether to stop a request: the request's URL, the page's URL and the engine's own
+    /// name for the kind of request ("Script", "Image", ...).
+    pub block: BlockCheck,
+    /// A script that hides this page's site-specific ad boxes, if there are any.
+    pub site_script: SiteScript,
+    /// A script that returns the page's classes and ids as JSON, for `generic_script`.
+    pub collect_script: &'static str,
+    /// From the page's URL and what `collect_script` returned: a script that hides the
+    /// page's boxes the generic rules mark as ads, if any.
+    pub generic_script: GenericScript,
+}
 
 pub use keyboard_types;
 pub use url::Url;
@@ -81,6 +106,8 @@ pub struct TabInfo {
     pub can_go_back: bool,
     /// Whether the tab has a page to go forward to.
     pub can_go_forward: bool,
+    /// The page's icon as an image URL (`data:image/...` or http/https), when known.
+    pub favicon: Option<String>,
 }
 
 /// Something an engine did on its own that the shell needs to know about.
@@ -91,6 +118,67 @@ pub enum EngineEvent {
     TabOpenedByPage(TabId),
     /// A page closed its own tab with `window.close()`. The engine has already closed it.
     TabClosedByPage(TabId),
+    /// A browser shortcut was pressed while one of this engine's pages had keyboard focus.
+    /// The engine kept the key from the page.
+    Shortcut(Shortcut),
+}
+
+/// Browser keyboard shortcuts, in engine-neutral form. Engines whose pages take keys
+/// before the shell sees them (the system webview) report these as
+/// [`EngineEvent::Shortcut`]; the shell maps its own key events to the same values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    NewTab,
+    CloseTab,
+    Reload,
+    FocusAddress,
+    NextTab,
+    PrevTab,
+    Back,
+    Forward,
+    /// Ctrl+1 to Ctrl+8 pick a tab by position (counting from 0); Ctrl+9 the last tab.
+    TabAt(u8),
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+}
+
+impl Shortcut {
+    /// The shortcut for a key, if any. `key` is a character as typed (`"t"`, `"="`) or a
+    /// named key (`"Tab"`, `"ArrowLeft"`, `"F5"`, `"BrowserBack"`). `ctrl` counts the
+    /// Command key on macOS.
+    pub fn for_key(key: &str, ctrl: bool, alt: bool, shift: bool) -> Option<Self> {
+        Some(match key {
+            "F5" => Self::Reload,
+            "BrowserBack" => Self::Back,
+            "BrowserForward" => Self::Forward,
+            "Tab" if ctrl => {
+                if shift {
+                    Self::PrevTab
+                } else {
+                    Self::NextTab
+                }
+            }
+            "ArrowLeft" if alt && !ctrl => Self::Back,
+            "ArrowRight" if alt && !ctrl => Self::Forward,
+            "PageUp" if ctrl => Self::PrevTab,
+            "PageDown" if ctrl => Self::NextTab,
+            _ if !ctrl || alt => return None,
+            other => match other.to_ascii_lowercase().as_str() {
+                "t" if !shift => Self::NewTab,
+                "w" if !shift => Self::CloseTab,
+                "r" => Self::Reload,
+                "l" => Self::FocusAddress,
+                "=" | "+" => Self::ZoomIn,
+                "-" | "_" => Self::ZoomOut,
+                "0" => Self::ZoomReset,
+                digit if digit.len() == 1 && ("1"..="9").contains(&digit) => {
+                    Self::TabAt(digit.as_bytes()[0] - b'1')
+                }
+                _ => return None,
+            },
+        })
+    }
 }
 
 /// The system's light or dark appearance, which pages see as `prefers-color-scheme`.
@@ -241,6 +329,17 @@ pub trait Engine {
     /// Draw the active tab if a new frame is ready. Engines that draw themselves ignore this.
     fn paint(&mut self) {}
 
+    /// Set a tab's page zoom; 1.0 is 100%.
+    fn set_zoom(&mut self, _tab: TabId, _zoom: f64) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported("page zoom"))
+    }
+
+    /// Whether the shell may close this background tab to save memory and reopen it
+    /// later. False while the page plays sound, or when the engine can't tell.
+    fn can_sleep(&self, _tab: TabId) -> bool {
+        false
+    }
+
     /// Put a tab to sleep, keeping it restorable (step 3 of the plan).
     fn suspend_tab(&mut self, _tab: TabId) -> Result<(), EngineError> {
         Err(EngineError::Unsupported("suspending a tab"))
@@ -347,6 +446,61 @@ mod tests {
         assert_eq!(order.remove(a), None);
         assert_eq!(order.active(), Some(b));
         assert_eq!(order.tabs(), vec![b]);
+    }
+
+    #[test]
+    fn shortcuts_map_from_keys() {
+        assert_eq!(
+            Shortcut::for_key("t", true, false, false),
+            Some(Shortcut::NewTab)
+        );
+        assert_eq!(
+            Shortcut::for_key("T", true, false, false),
+            Some(Shortcut::NewTab)
+        );
+        assert_eq!(Shortcut::for_key("t", false, false, false), None);
+        assert_eq!(
+            Shortcut::for_key("t", true, true, false),
+            None,
+            "AltGr is Ctrl+Alt"
+        );
+        assert_eq!(
+            Shortcut::for_key("Tab", true, false, true),
+            Some(Shortcut::PrevTab)
+        );
+        assert_eq!(
+            Shortcut::for_key("ArrowLeft", false, true, false),
+            Some(Shortcut::Back)
+        );
+        assert_eq!(
+            Shortcut::for_key("F5", false, false, false),
+            Some(Shortcut::Reload)
+        );
+        assert_eq!(
+            Shortcut::for_key("1", true, false, false),
+            Some(Shortcut::TabAt(0))
+        );
+        assert_eq!(
+            Shortcut::for_key("9", true, false, false),
+            Some(Shortcut::TabAt(8))
+        );
+        assert_eq!(
+            Shortcut::for_key("=", true, false, false),
+            Some(Shortcut::ZoomIn)
+        );
+        assert_eq!(
+            Shortcut::for_key("+", true, false, true),
+            Some(Shortcut::ZoomIn)
+        );
+        assert_eq!(
+            Shortcut::for_key("0", true, false, false),
+            Some(Shortcut::ZoomReset)
+        );
+        assert_eq!(
+            Shortcut::for_key("a", true, false, false),
+            None,
+            "Ctrl+A stays with the page"
+        );
     }
 
     #[test]

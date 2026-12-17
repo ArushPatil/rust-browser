@@ -33,7 +33,8 @@ cargo run -p browser --release -- github.com   # opens an address or a search
 | Ctrl+L | address bar (type an address or search words, Enter; Esc goes back to the page) |
 | Ctrl+R or F5 | reload |
 | Alt+Left / Alt+Right, mouse back/forward buttons | back / forward |
-| Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1..9 | switch tabs |
+| Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageUp/PageDown, Ctrl+1..9 | switch tabs |
+| Ctrl+= / Ctrl+- / Ctrl+0 | zoom in / out / back to 100% |
 
 Middle-click a tab to close it; double-click the empty tab strip for a new tab. Each tab
 shows a dot for its engine (orange: Servo, blue: Edge/WebKit). The button at the right of
@@ -41,6 +42,18 @@ the address bar reopens the tab in the other engine. Sites in
 [sites/webview2-sites.txt](sites/webview2-sites.txt) (YouTube, Spotify, Google sign-in and
 others) always open in the system webview; edit that file and rebuild to change the list.
 Searches go to DuckDuckGo.
+
+Ads and trackers are blocked with Brave's adblock-rust and the EasyList and EasyPrivacy
+lists, which download on first run. Settings, as environment variables:
+
+| Variable | Default | Does |
+|---|---|---|
+| `RUST_BROWSER_ADBLOCK` | on | `0` turns ad blocking off |
+| `RUST_BROWSER_FILTER_LISTS` | download | comma-separated local filter lists to use instead |
+| `RUST_BROWSER_SLEEP_MINUTES` | 15 | idle tabs sleep after this long; `0` never |
+| `RUST_BROWSER_HISTORY_PAGES` | 1 | old pages per tab Servo keeps ready for Back |
+| `RUST_BROWSER_HTTP_CACHE_ENTRIES` | 150 | items in Servo's in-memory web cache |
+| `RUST_LOG` | info | `RUST_LOG=info,engine_servo=debug` also lists each blocked request |
 
 ## Quick start: the spike
 
@@ -73,6 +86,7 @@ because cargo caches Servo and only our own crates rebuild.
 ```
 apps/browser/        the step 2 browser (tabs, address bar, engine switch; UI in src/ui/chrome.html)
 apps/spike/          the step 1 test app (winit window, layout, the three modes)
+crates/content-filter/ ad and tracker blocking (Brave's adblock-rust) shared by both engines
 crates/engine-api/   the Engine trait every engine implements; no platform code
 crates/engine-servo/ Servo 0.9.0 behind the trait (pinned to one exact version)
 crates/engine-system/ WebView2 / WKWebView via wry, plus the browser's toolbar view (stubs on Linux)

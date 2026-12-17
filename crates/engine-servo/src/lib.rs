@@ -22,10 +22,11 @@ use engine_api::{
 use euclid::Scale;
 use raw_window_handle::{DisplayHandle, WindowHandle};
 use servo::{
-    CreateNewWebViewRequest, Cursor, DevicePoint, EventLoopWaker, JSValue, LoadStatus,
-    MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, RenderingContext,
-    Servo, ServoBuilder, Theme as ServoTheme, WebView, WebViewBuilder, WebViewDelegate, WebViewId,
-    WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
+    ConsoleLogLevel, CreateNewWebViewRequest, Cursor, DevicePoint, EventLoopWaker, JSValue,
+    LoadStatus, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
+    Preferences, RenderingContext, Servo, ServoBuilder, Theme as ServoTheme, WebResourceLoad,
+    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta,
+    WheelEvent, WheelMode, WindowRenderingContext,
 };
 
 pub use servo::RgbaImage;
@@ -63,6 +64,8 @@ struct Shared {
     tab_of: RefCell<HashMap<WebViewId, TabId>>,
     info: RefCell<HashMap<TabId, TabInfo>>,
     frame_ready: Cell<bool>,
+    /// The webview on screen, if Servo's area is visible.
+    shown: Cell<Option<WebViewId>>,
     theme: Cell<Theme>,
     scale: Cell<f32>,
     /// Webviews that pages opened, waiting for the engine to make them tabs.
@@ -71,7 +74,20 @@ struct Shared {
     closed_by_page: RefCell<Vec<WebViewId>>,
     /// The mouse cursor the page asked for, as a CSS name, until the shell takes it.
     cursor: Cell<Option<&'static str>>,
+    /// When each webview's current load started, for the load log lines.
+    load_started: RefCell<HashMap<WebViewId, Instant>>,
+    /// The ad blocker, once the shell hands it over.
+    filter: RefCell<Option<Rc<RefCell<content_filter::Filter>>>>,
+    /// Requests blocked during each webview's current load, for the load log line.
+    blocked: RefCell<HashMap<WebViewId, u32>>,
+    /// Ad-hiding scripts to run once Servo's own callbacks have returned. Running a script
+    /// from inside a Servo callback (another script's result, above all) panics.
+    scripts: RefCell<Vec<(WebView, String)>>,
+    /// Pages to look for ad boxes on, with what to do with the classes and ids found.
+    collects: RefCell<Vec<(WebView, CollectCallback)>>,
 }
+
+type CollectCallback = Box<dyn FnOnce(Result<JSValue, servo::JavaScriptEvaluationError>)>;
 
 /// The CSS name of a Servo cursor, which is also what winit's `CursorIcon` parses.
 fn css_cursor(cursor: Cursor) -> &'static str {
@@ -203,16 +219,142 @@ impl Delegate {
     }
 }
 
+impl Delegate {
+    fn filter(&self) -> Option<Rc<RefCell<content_filter::Filter>>> {
+        self.shared.filter.borrow().clone()
+    }
+
+    /// Hides the boxes this site's filter rules name, as early as the page allows.
+    fn hide_site_ads(&self, webview: &WebView, url: &str) {
+        let Some(filter) = self.filter() else {
+            return;
+        };
+        let hide = filter.borrow().page_resources(url).hide;
+        if let Some(script) = content_filter::style_script(&hide) {
+            self.shared
+                .scripts
+                .borrow_mut()
+                .push((webview.clone(), script));
+        }
+    }
+
+    /// Looks at the classes and ids on the loaded page and hides the ones the generic rules
+    /// mark as ads, so the page closes up around them.
+    fn hide_generic_ads(&self, webview: &WebView, url: &str) {
+        let Some(filter) = self.filter() else {
+            return;
+        };
+        if !filter.borrow().is_ready() {
+            return;
+        }
+        let page = webview.clone();
+        let url = url.to_owned();
+        let shared = self.shared.clone();
+        let collect = move |result: Result<JSValue, _>| {
+            let Ok(collected) = result.map(js_to_string) else {
+                return;
+            };
+            let selectors = filter.borrow().class_id_selectors(&url, &collected);
+            if let Some(script) = content_filter::style_script(&selectors) {
+                log::debug!("Hiding {} ad boxes on {url}", selectors.len());
+                shared.scripts.borrow_mut().push((page, script));
+            }
+        };
+        // Deferred like the others; the collected names come back in a later callback.
+        self.shared
+            .collects
+            .borrow_mut()
+            .push((webview.clone(), Box::new(collect)));
+    }
+}
+
 impl WebViewDelegate for Delegate {
-    fn notify_new_frame_ready(&self, _webview: WebView) {
+    fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
+        let Some(filter) = self.filter() else {
+            return;
+        };
+        let request = load.request();
+        if request.is_for_main_frame {
+            return;
+        }
+        let page = request
+            .referrer_url
+            .as_ref()
+            .map(|url| url.to_string())
+            .or_else(|| webview.url().map(|url| url.to_string()))
+            .unwrap_or_default();
+        let kind = content_filter::request_kind(&format!("{:?}", request.destination));
+        let url = request.url.to_string();
+        if filter.borrow().should_block(&url, &page, kind) {
+            log::debug!("Blocked {kind} {url}");
+            *self
+                .shared
+                .blocked
+                .borrow_mut()
+                .entry(webview.id())
+                .or_default() += 1;
+            let response = WebResourceResponse::new(request.url.clone().into_url());
+            load.intercept(response).cancel();
+        }
+    }
+
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        // Only the shown tab's frames need drawing. Background tabs still send some (Servo
+        // throttles them, but not to zero), and redrawing the window for each of those
+        // costs CPU for nothing.
+        if self.shared.shown.get() != Some(webview.id()) {
+            return;
+        }
         self.shared.frame_ready.set(true);
         (self.redraw)();
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        if status == LoadStatus::Started {
-            // Each new document asks for the theme again, so resend it on every load.
-            webview.notify_theme_change(servo_theme(self.shared.theme.get()));
+        let url = webview.url().map(|url| url.to_string()).unwrap_or_default();
+        match status {
+            LoadStatus::Started => {
+                // Each new document asks for the theme again, so resend it on every load.
+                webview.notify_theme_change(servo_theme(self.shared.theme.get()));
+                let mut started = self.shared.load_started.borrow_mut();
+                let recent = started
+                    .get(&webview.id())
+                    .is_some_and(|start| start.elapsed() < Duration::from_secs(2));
+                if !recent {
+                    // A link click or a page's own redirect, not the address bar.
+                    started.insert(webview.id(), Instant::now());
+                    self.shared.blocked.borrow_mut().remove(&webview.id());
+                    log::info!("Navigation started: {url}");
+                }
+            }
+            LoadStatus::Complete | LoadStatus::Stopped => {
+                let took = self
+                    .shared
+                    .load_started
+                    .borrow_mut()
+                    .remove(&webview.id())
+                    .map(|start| format!(" in {:.1} s", start.elapsed().as_secs_f32()))
+                    .unwrap_or_default();
+                let how = if status == LoadStatus::Complete {
+                    "finished"
+                } else {
+                    "stopped"
+                };
+                let blocked = match self.shared.blocked.borrow().get(&webview.id()) {
+                    Some(count) => format!(", {count} ad and tracker requests blocked"),
+                    None => String::new(),
+                };
+                log::info!("Page {how}{took}{blocked}: {url}");
+                if status == LoadStatus::Complete {
+                    self.hide_generic_ads(&webview, &url);
+                }
+                // Draw the finished page now. Without this the window could keep showing the
+                // half-loaded page until something else asked for a redraw.
+                if self.shared.shown.get() == Some(webview.id()) {
+                    self.shared.frame_ready.set(true);
+                    (self.redraw)();
+                }
+            }
+            LoadStatus::HeadParsed => self.hide_site_ads(&webview, &url),
         }
         let load = match status {
             LoadStatus::Started => LoadState::Started,
@@ -236,6 +378,11 @@ impl WebViewDelegate for Delegate {
         self.update(&webview, |info| info.crashed = Some(reason));
     }
 
+    fn show_console_message(&self, _webview: WebView, level: ConsoleLogLevel, message: String) {
+        // Pages' console output, for debugging: RUST_LOG=page_console=debug.
+        log::debug!(target: "page_console", "{level:?}: {message}");
+    }
+
     fn notify_cursor_changed(&self, _webview: WebView, cursor: Cursor) {
         self.shared.cursor.set(Some(css_cursor(cursor)));
     }
@@ -254,6 +401,116 @@ impl WebViewDelegate for Delegate {
     fn notify_closed(&self, webview: WebView) {
         self.shared.closed_by_page.borrow_mut().push(webview.id());
     }
+
+    fn notify_favicon_changed(&self, webview: WebView) {
+        let icon = webview.favicon().and_then(|image| favicon_data_url(&image));
+        self.update(&webview, |info| info.favicon = icon);
+    }
+}
+
+/// The largest favicon we keep, in pixels per side. The tab strip draws icons at 16 CSS
+/// pixels, so 32 covers 200% displays.
+const FAVICON_SIZE: u32 = 32;
+
+/// Turns Servo's decoded favicon into a small PNG `data:` URL the tab strip can show.
+fn favicon_data_url(image: &servo::Image) -> Option<String> {
+    use base64::Engine as _;
+    use image::{ImageEncoder, RgbaImage, imageops};
+
+    let (width, height) = (image.width, image.height);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let pixels = width as usize * height as usize;
+    let data = image.data();
+    let rgba: Vec<u8> = match image.format {
+        servo::PixelFormat::RGBA8 => data.get(..pixels * 4)?.to_vec(),
+        servo::PixelFormat::BGRA8 => data
+            .get(..pixels * 4)?
+            .chunks_exact(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect(),
+        servo::PixelFormat::RGB8 => data
+            .get(..pixels * 3)?
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        servo::PixelFormat::K8 => data
+            .get(..pixels)?
+            .iter()
+            .flat_map(|&k| [k, k, k, 255])
+            .collect(),
+        servo::PixelFormat::KA8 => data
+            .get(..pixels * 2)?
+            .chunks_exact(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
+    };
+    let mut icon = RgbaImage::from_raw(width, height, rgba)?;
+    if width > FAVICON_SIZE || height > FAVICON_SIZE {
+        let scale = f64::from(FAVICON_SIZE) / f64::from(width.max(height));
+        let w = ((f64::from(width) * scale).round() as u32).max(1);
+        let h = ((f64::from(height) * scale).round() as u32).max(1);
+        icon = imageops::resize(&icon, w, h, imageops::FilterType::Triangle);
+    }
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(
+            icon.as_raw(),
+            icon.width(),
+            icon.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    ))
+}
+
+/// Servo's defaults are tuned for testing a single page, not for many tabs open for hours.
+/// Two of them account for most of the memory that kept growing in the Windows test:
+///
+/// - `session_history_max_length` (20): Servo keeps each tab's last 20 pages alive in memory
+///   (document, script heap, layout and display lists) so Back is instant. With a dozen tabs
+///   that is a few hundred whole pages. We keep one per tab, as Chrome's back-forward cache
+///   roughly does; going back further reloads the page.
+/// - `network_http_cache_size` (5000): the in-memory HTTP cache holds up to 5000 responses
+///   whatever their size, shared by all tabs and never emptied when a tab closes. We keep 150
+///   in memory and let the rest go to Servo's disk cache.
+///
+/// Both can be changed for experiments with `RUST_BROWSER_HISTORY_PAGES` and
+/// `RUST_BROWSER_HTTP_CACHE_ENTRIES`.
+fn memory_preferences() -> Preferences {
+    fn from_env(name: &str, default: u64) -> u64 {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(default)
+    }
+    // Responses pushed out of the small memory cache go to a cache file on disk, so repeat
+    // visits stay fast without holding every image and script in memory.
+    let disk_cache = platform::cache_dir()
+        .map(|dir| {
+            dir.join("http-cache.sqlite3")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default();
+    Preferences {
+        session_history_max_length: from_env("RUST_BROWSER_HISTORY_PAGES", 1) as i64,
+        network_http_cache_size: from_env("RUST_BROWSER_HTTP_CACHE_ENTRIES", 150),
+        network_http_disk_cache: disk_cache,
+        ..Preferences::default()
+    }
+}
+
+/// One line of Servo's memory report: what it measures (a path such as
+/// `url(https://...)/js` or `image-cache`) and its size in bytes.
+#[derive(Debug, Clone)]
+pub struct MemoryLine {
+    pub path: String,
+    pub bytes: usize,
 }
 
 /// The Servo engine. Lives on the UI thread.
@@ -269,7 +526,16 @@ pub struct ServoEngine {
     webviews: HashMap<TabId, WebView>,
     scroll: SmoothScroll,
     events: Vec<EngineEvent>,
+    /// When the window was last drawn, and whether a draw was put off because it came
+    /// sooner than one display frame after that. See [`ServoEngine::paint_due`].
+    last_paint: Option<Instant>,
+    paint_put_off: bool,
 }
+
+/// The shortest time between two draws: one frame of a 60 Hz display. Servo asks to be
+/// drawn far more often than that while a page animates (about 240 times a second for one
+/// CSS spinner in our test), and each draw costs CPU the eye can't see.
+const FRAME: Duration = Duration::from_micros(16_667);
 
 impl ServoEngine {
     /// Creates Servo drawing into the native window behind `window`.
@@ -293,6 +559,7 @@ impl ServoEngine {
             .map_err(|error| EngineError::Backend(format!("make_current: {error:?}")))?;
 
         let servo = ServoBuilder::default()
+            .preferences(memory_preferences())
             .event_loop_waker(Box::new(ServoWaker(waker)))
             .build();
         // Not calling `servo.setup_logging()`: it installs its own global logger and
@@ -317,7 +584,95 @@ impl ServoEngine {
             webviews: HashMap::new(),
             scroll: SmoothScroll::default(),
             events: Vec::new(),
+            last_paint: None,
+            paint_put_off: false,
         })
+    }
+
+    /// Logs a navigation the shell started and times it. Servo doesn't report the start of
+    /// a tab's first load, so this covers what `notify_load_status_changed` can't.
+    fn note_navigation(&self, webview: &WebView, url: &Url) {
+        let shared = &self.delegate.shared;
+        shared
+            .load_started
+            .borrow_mut()
+            .insert(webview.id(), Instant::now());
+        shared.blocked.borrow_mut().remove(&webview.id());
+        log::info!("Navigation started: {url}");
+    }
+
+    /// Runs the ad-hiding work the delegate queued, now that no Servo callback is running.
+    fn run_ad_scripts(&self) {
+        let shared = &self.delegate.shared;
+        let scripts = std::mem::take(&mut *shared.scripts.borrow_mut());
+        for (webview, script) in scripts {
+            webview.evaluate_javascript(script, |_| {});
+        }
+        let collects = std::mem::take(&mut *shared.collects.borrow_mut());
+        for (webview, done) in collects {
+            webview.evaluate_javascript(content_filter::COLLECT_SCRIPT, done);
+        }
+    }
+
+    /// Turns on ad and tracker blocking for every page this engine shows.
+    pub fn set_content_filter(&self, filter: Rc<RefCell<content_filter::Filter>>) {
+        *self.delegate.shared.filter.borrow_mut() = Some(filter);
+    }
+
+    /// Asks Servo to measure its own memory, by part and by page. `done` runs on another
+    /// thread once the report is ready, with the largest lines first.
+    pub fn memory_report(&self, done: impl FnOnce(Vec<MemoryLine>) + Send + 'static) {
+        let mut done = Some(done);
+        let callback = servo_base::generic_channel::GenericCallback::new(
+            move |result: Result<servo::profile_traits::mem::MemoryReportResult, _>| {
+                let Some(done) = done.take() else { return };
+                let mut lines: Vec<MemoryLine> = result
+                    .map(|report| {
+                        report
+                            .results
+                            .into_iter()
+                            .flat_map(|process| process.reports)
+                            .map(|report| MemoryLine {
+                                path: report.path.join("/"),
+                                bytes: report.size,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                lines.sort_by_key(|line| std::cmp::Reverse(line.bytes));
+                done(lines);
+            },
+        );
+        match callback {
+            Ok(callback) => self.servo.create_memory_report(callback),
+            Err(error) => log::warn!("memory report: {error:?}"),
+        }
+    }
+
+    /// Gives memory back after tabs close or sleep. Servo's in-memory HTTP cache is shared
+    /// by all tabs and isn't emptied when a tab closes, so it is dropped; then the allocator
+    /// returns freed memory to the system. Call it after tabs close or sleep, not on every
+    /// event: the next visit to a site fetches again what was only in memory.
+    pub fn release_memory(&self) {
+        let started = Instant::now();
+        // Moving the cache to disk (`store_http_cache_to_disk`) keeps it but took about 5 s
+        // for a few hundred megabytes in our test, with the window frozen. Dropping it takes
+        // milliseconds; responses that were pushed out to disk earlier stay there.
+        self.servo.network_manager().clear_cache();
+        platform::release_free_memory();
+        log::info!("released memory in {:?}", started.elapsed());
+    }
+
+    /// When a draw that came too soon after the last one is due. The shell should ask for a
+    /// redraw of Servo's window at that time (or right away once it has passed).
+    pub fn paint_due(&self) -> Option<Instant> {
+        if !self.paint_put_off {
+            return None;
+        }
+        Some(
+            self.last_paint
+                .map_or_else(Instant::now, |last| last + FRAME),
+        )
     }
 
     /// The mouse cursor the page asked for since the last call, as a CSS cursor name.
@@ -412,8 +767,10 @@ impl ServoEngine {
     }
 
     fn show_only(&self, tab: Option<TabId>) {
+        self.delegate.shared.shown.set(None);
         for (id, webview) in &self.webviews {
             if self.visible && Some(*id) == tab {
+                self.delegate.shared.shown.set(Some(webview.id()));
                 webview.show();
                 webview.set_focused(true);
             } else {
@@ -474,6 +831,7 @@ impl Engine for ServoEngine {
             .hidpi_scale_factor(Scale::new(self.scale))
             .delegate(self.delegate.clone())
             .build();
+        self.note_navigation(&webview, url);
         Ok(self.add_tab(webview, Some(url.to_string())))
     }
 
@@ -485,7 +843,9 @@ impl Engine for ServoEngine {
     }
 
     fn navigate(&mut self, tab: TabId, url: &Url) -> Result<(), EngineError> {
-        self.webview(tab)?.load(url.clone());
+        let webview = self.webview(tab)?.clone();
+        self.note_navigation(&webview, url);
+        webview.load(url.clone());
         Ok(())
     }
 
@@ -652,15 +1012,33 @@ impl Engine for ServoEngine {
         webview.notify_input_event(event);
     }
 
+    fn set_zoom(&mut self, tab: TabId, zoom: f64) -> Result<(), EngineError> {
+        self.webview(tab)?.set_page_zoom(zoom as f32);
+        Ok(())
+    }
+
+    fn can_sleep(&self, tab: TabId) -> bool {
+        // No media support is built in (no gstreamer), so a Servo page never plays sound.
+        self.webviews.contains_key(&tab)
+    }
+
     fn pump(&mut self) {
         self.servo.spin_event_loop();
         self.adopt_page_changes();
+        self.run_ad_scripts();
     }
 
     fn paint(&mut self) {
         if !self.visible {
             return;
         }
+        let now = Instant::now();
+        if self.last_paint.is_some_and(|last| now < last + FRAME) {
+            self.paint_put_off = true;
+            return;
+        }
+        self.last_paint = Some(now);
+        self.paint_put_off = false;
         // Redraws arrive about once per display frame, which is the pace a smooth scroll
         // should move at.
         self.advance_scroll();

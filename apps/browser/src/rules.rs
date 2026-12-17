@@ -1,6 +1,8 @@
 //! Which engine a site opens in.
 
-use engine_api::{EngineKind, Url};
+#[cfg(test)]
+use engine_api::EngineKind;
+use engine_api::Url;
 
 /// Hosts that open in the system webview. Each also covers its subdomains.
 #[derive(Debug, Clone, Default)]
@@ -28,7 +30,9 @@ impl EngineRules {
         Self { system_hosts }
     }
 
-    /// The engine `url` should open in.
+    /// The engine `url` should open in, by this list alone. The browser also weighs bot
+    /// checks it saw (see `app.rs`), so only the tests ask this directly.
+    #[cfg(test)]
     pub fn engine_for(&self, url: &Url) -> EngineKind {
         if self.wants_system(url) {
             EngineKind::System
@@ -50,6 +54,38 @@ impl EngineRules {
                     .is_some_and(|rest| rest.ends_with('.'))
         })
     }
+}
+
+/// True when a tab shows a bot check that Servo can't get past: Cloudflare's adds
+/// `__cf_chl_` parameters to the address while it runs and titles its page "Just a moment...".
+pub fn is_challenge(url: &Url, title: Option<&str>) -> bool {
+    let in_address = url
+        .query_pairs()
+        .any(|(key, _)| key.starts_with("__cf_chl"));
+    let in_title = title.is_some_and(|title| {
+        let title = title.trim().to_ascii_lowercase();
+        title == "just a moment..."
+            || title == "just a moment…"
+            || title == "attention required! | cloudflare"
+    });
+    in_address || in_title
+}
+
+/// `url` without the bot check's own parameters, so the other engine starts from the page
+/// that was asked for and gets a fresh check it can pass.
+pub fn without_challenge_params(url: &Url) -> Url {
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(key, _)| !key.starts_with("__cf_chl"))
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    let mut clean = url.clone();
+    if kept.is_empty() {
+        clean.set_query(None);
+    } else {
+        clean.query_pairs_mut().clear().extend_pairs(kept);
+    }
+    clean
 }
 
 #[cfg(test)]
@@ -96,5 +132,23 @@ mod tests {
         let rules = EngineRules::shipped();
         assert!(rules.wants_system(&url("https://open.spotify.com/")));
         assert!(!rules.wants_system(&url("https://en.wikipedia.org/")));
+    }
+
+    #[test]
+    fn cloudflare_checks_are_spotted_and_cleaned() {
+        let url = Url::parse("https://www.amayama.com/en/part?q=1&__cf_chl_rt_tk=abc").unwrap();
+        assert!(is_challenge(&url, None));
+        assert_eq!(
+            without_challenge_params(&url).as_str(),
+            "https://www.amayama.com/en/part?q=1"
+        );
+        let only = Url::parse("https://example.com/?__cf_chl_tk=x").unwrap();
+        assert_eq!(
+            without_challenge_params(&only).as_str(),
+            "https://example.com/"
+        );
+        let plain = Url::parse("https://example.com/").unwrap();
+        assert!(is_challenge(&plain, Some("Just a moment...")));
+        assert!(!is_challenge(&plain, Some("Example Domain")));
     }
 }

@@ -5,6 +5,7 @@ members = [
     "apps/spike",
     "crates/engine-api",
     "crates/engine-servo",
+    "crates/content-filter",
     "crates/engine-system",
     "crates/platform",
 ]
@@ -16,6 +17,7 @@ rust-version = "1.88"
 publish = false
 
 [workspace.dependencies]
+content-filter = { path = "crates/content-filter" }
 engine-api = { path = "crates/engine-api" }
 engine-servo = { path = "crates/engine-servo" }
 engine-system = { path = "crates/engine-system" }

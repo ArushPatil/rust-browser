@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+content-filter.workspace = true
 engine-api.workspace = true
 engine-servo.workspace = true
 engine-system.workspace = true

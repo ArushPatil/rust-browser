@@ -1,6 +1,68 @@
 # NEXT
 
-Last updated: 2026-12-17 (UTC), step 2 started on branch `browser-ui`.
+Last updated: 2026-12-17 (UTC), round 2 of fixes on branch `browser-ui` (from
+`handoff/tests-2026-12-17`).
+
+## Round 2: memory, CPU, ad blocking and the bugs from the tests
+
+Memory (measured in the cloud with 8 tabs of a heavy local page, Linux, Servo):
+- Cause 1: Servo keeps the last 20 pages of every tab alive for Back (back-forward cache).
+  Now 1 (`RUST_BROWSER_HISTORY_PAGES`). Back to older pages reloads them.
+- Cause 2: Servo's in-memory web cache holds 5000 items shared by all tabs and is never
+  emptied when tabs close (449 MB in the test). Now 150 items
+  (`RUST_BROWSER_HTTP_CACHE_ENTRIES`), with a disk cache in the cache folder.
+- Cause 3: freed memory stayed with the allocator. After a tab closes or sleeps the shell
+  now empties the memory cache and hands free heap back to the OS (HeapCompact on
+  Windows, malloc_trim on Linux), 3 s and 20 s later. Takes about 90 ms.
+- Result after closing 7 of 8 tabs: 1421 MB before, 581 MB now.
+- Idle tabs sleep after 15 minutes, sooner when the system is above 85% memory use
+  (`RUST_BROWSER_SLEEP_MINUTES`, 0 turns it off). A sleeping tab shows dimmed and reloads
+  when clicked.
+
+CPU:
+- Servo's area redraws at most 60 times a second (was up to 240 in the test).
+- Background tabs no longer trigger window redraws.
+- A minimized or covered window hides Servo's pages, so Servo stops animating them.
+- Measured: a static page uses 0% CPU. A page with one CSS spinner used about 78% of a
+  core in the cloud, but that machine draws with a software GPU; check on Windows.
+
+Ad blocking (`crates/content-filter`, Brave's adblock-rust 0.13.7):
+- EasyList and EasyPrivacy download from easylist.to in the background on first run and
+  every 4 days, and are saved ready-built in the cache folder. Nothing is blocked until
+  the first download finishes.
+- Servo: ad and tracker requests are cancelled before they are fetched. WebView2: they
+  get an empty 403. WKWebView (macOS): no network blocking yet, only hiding.
+- Hiding: each page gets the site's own hiding rules as it loads, then the generic rules
+  for the classes and ids on the page, plus blocked images and frames, as
+  `display: none !important`, so the page closes up around them.
+- `RUST_BROWSER_ADBLOCK=0` turns it off; `RUST_BROWSER_FILTER_LISTS=a.txt,b.txt` uses
+  local lists instead.
+- Not yet: ads that scripts add after the page finished loading are only blocked at the
+  network, not hidden; scriptlets and procedural filters (`:has-text`) are skipped.
+
+Bugs from `handoff/BUGS.md` and the test notes:
+- Address bar now shows the new tab's address on every tab switch.
+- Clicking the address bar while the page has the keyboard now moves the keyboard there
+  first (typing went to the page before).
+- The finished page is drawn as soon as Servo reports it loaded (the 15 s late repaint).
+- Logs: `Navigation started: URL` and `Page finished in N s, M ad and tracker requests
+  blocked: URL`. Noisy Servo log targets are turned down.
+- Zoom: Ctrl+= / Ctrl+- / Ctrl+0, with a zoom button in the toolbar when not at 100%.
+- Ctrl+PageUp/PageDown switch tabs. Shortcuts typed inside WebView2 pages now work.
+- Tab icons (favicons) in both engines.
+- Sites that show a Cloudflare check in Servo move to the system webview, and the host is
+  remembered for the session. weather.com is on the site list.
+- The engine button's tooltip says why a tab uses its engine.
+
+Still open:
+- Ctrl+F: Servo 0.9 has no find-in-page API.
+- Right-click menu: Servo sends a context menu request the shell doesn't draw yet.
+- `mask-image` icons show as squares: Servo's layout has no CSS masking yet.
+- Clicking an ad's close button navigated away: ads that are hidden can't be clicked, so
+  check whether it still happens with blocking on.
+- Amazon and GitHub tab mismatch from BUGS.md: not reproduced here (no internet in the
+  cloud); needs a log from Windows with the new navigation lines.
+
 
 ## Step 2: the browser (branch `browser-ui`)
 

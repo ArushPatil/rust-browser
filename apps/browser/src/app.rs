@@ -6,27 +6,29 @@
 //! so the two never overlap.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use engine_api::{
-    Bounds, Engine, EngineEvent, EngineKind, InputEvent, LoadState, MouseButton, Theme, Url,
+    Bounds, Engine, EngineEvent, EngineKind, InputEvent, LoadState, MouseButton, Shortcut, Theme,
+    Url,
 };
 use engine_servo::ServoEngine;
 use engine_system::{ChromeView, SystemEngine};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{CursorIcon, Window, WindowId};
 
-use crate::rules::EngineRules;
-use crate::tabs::Tabs;
+use crate::rules::{self, EngineRules};
+use crate::tabs::{Route, Tabs, zoom_step};
 use crate::{address, keys, ui};
 
 const APP_NAME: &str = "Rust Browser";
@@ -41,10 +43,37 @@ pub enum UserEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Page,
-    Address,
+    /// The address bar, emptied first (a new tab).
+    EmptyAddress,
+}
+
+/// What the browser keeps of a tab it closed to save memory.
+#[derive(Debug, Clone)]
+struct Asleep {
+    url: Url,
+    title: String,
+    favicon: Option<String>,
+}
+
+/// How often the browser looks for idle tabs to put to sleep.
+const SLEEP_CHECK: Duration = Duration::from_secs(30);
+/// When memory is this full (percent), idle tabs sleep after `PRESSURE_IDLE` instead.
+const PRESSURE_LOAD: u32 = 85;
+const PRESSURE_IDLE: Duration = Duration::from_secs(60);
+
+/// How long a background tab stays open unused before it sleeps. Set
+/// `RUST_BROWSER_SLEEP_MINUTES` to change it; 0 turns sleeping off.
+fn sleep_after() -> Option<Duration> {
+    let minutes = std::env::var("RUST_BROWSER_SLEEP_MINUTES")
+        .ok()
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .unwrap_or(15.0);
+    (minutes > 0.0).then(|| Duration::from_secs_f64(minutes * 60.0))
 }
 
 struct Running {
+    /// The ad blocker both engines use.
+    filter: Rc<RefCell<content_filter::Filter>>,
     // Field order matters: views and engines drop before the windows they draw into.
     chrome: ChromeView,
     servo: ServoEngine,
@@ -59,6 +88,17 @@ struct Running {
     shown_title: String,
     cursor: PhysicalPosition<f64>,
     modifiers: ModifiersState,
+    /// Tabs closed to save memory, by browser tab id.
+    asleep: HashMap<u64, Asleep>,
+    sleep_after: Option<Duration>,
+    next_sleep_check: Instant,
+    /// Hosts that showed a bot check this session; later visits open in the system webview.
+    challenged: HashSet<String>,
+    /// When to give memory back after tabs closed or slept. Closed pages finish freeing
+    /// over several seconds, so it runs twice: soon after, and again a little later.
+    release_at: Vec<Instant>,
+    /// The window is minimized or fully covered, so nothing needs drawing.
+    occluded: bool,
 }
 
 impl Running {
@@ -118,6 +158,10 @@ impl Running {
                             self.show_active(Focus::Page);
                         }
                     }
+                    EngineEvent::Shortcut(shortcut) => self
+                        .commands
+                        .borrow_mut()
+                        .push_back(ui::Command::for_shortcut(shortcut)),
                 }
             }
         }
@@ -133,27 +177,59 @@ impl Running {
         self.hand_off_listed_sites();
     }
 
-    /// Servo tabs that reached a site on the list (by a link, say) move to the system
-    /// webview, unless someone chose Servo for that tab by hand.
+    /// The engine a new page at `url` should open in, and why.
+    fn engine_for(&self, url: &Url) -> (EngineKind, Route) {
+        let challenged = url
+            .host_str()
+            .is_some_and(|host| self.challenged.contains(&host.to_ascii_lowercase()));
+        if challenged {
+            (EngineKind::System, Route::Challenge)
+        } else if self.rules.wants_system(url) {
+            (EngineKind::System, Route::SiteList)
+        } else {
+            (EngineKind::Servo, Route::Default)
+        }
+    }
+
+    /// Servo tabs that reached a site on the list (by a link, say), or a bot check Servo
+    /// can't pass, move to the system webview, unless someone chose Servo by hand.
     fn hand_off_listed_sites(&mut self) {
-        let moves: Vec<(u64, Url)> = self
+        let moves: Vec<(u64, Url, Route)> = self
             .tabs
             .iter()
-            .filter(|tab| tab.engine == EngineKind::Servo && !tab.engine_chosen)
+            .filter(|tab| {
+                tab.engine == EngineKind::Servo && tab.route != Route::ByHand && !tab.asleep
+            })
             .filter_map(|tab| {
                 let info = self.servo.tab_info(tab.engine_tab)?;
                 let url = Url::parse(info.url.as_deref()?).ok()?;
-                self.rules.wants_system(&url).then_some((tab.id, url))
+                if rules::is_challenge(&url, info.title.as_deref()) {
+                    return Some((
+                        tab.id,
+                        rules::without_challenge_params(&url),
+                        Route::Challenge,
+                    ));
+                }
+                self.rules
+                    .wants_system(&url)
+                    .then_some((tab.id, url, Route::SiteList))
             })
             .collect();
-        for (id, url) in moves {
-            log::info!("{url} is on the system webview list; moving the tab");
-            self.move_tab(id, EngineKind::System, &url);
+        for (id, url, route) in moves {
+            if route == Route::Challenge {
+                log::info!("{url} showed a bot check Servo can't pass; moving the tab");
+                if let Some(host) = url.host_str() {
+                    self.challenged.insert(host.to_ascii_lowercase());
+                }
+            } else {
+                log::info!("{url} is on the system webview list; moving the tab");
+            }
+            self.move_tab(id, EngineKind::System, &url, route);
         }
     }
 
     /// Reopens a tab in another engine at `url`, keeping its place in the tab strip.
-    fn move_tab(&mut self, id: u64, to: EngineKind, url: &Url) {
+    fn move_tab(&mut self, id: u64, to: EngineKind, url: &Url, route: Route) {
         let Some(tab) = self.tabs.get(id).copied() else {
             return;
         };
@@ -165,13 +241,18 @@ impl Running {
                 return;
             }
         };
-        if let Err(error) = self.engine(tab.engine).close_tab(tab.engine_tab) {
+        if tab.asleep {
+            self.asleep.remove(&id);
+        } else if let Err(error) = self.engine(tab.engine).close_tab(tab.engine_tab) {
             log::warn!("closing the old {} tab: {error}", tab.engine);
         }
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.engine = to;
             tab.engine_tab = new_engine_tab;
+            tab.route = route;
+            tab.asleep = false;
         }
+        self.apply_zoom(id);
         if was_active {
             self.show_active(Focus::Page);
         } else if let Some(active) = self.tabs.active().copied() {
@@ -183,9 +264,16 @@ impl Running {
     /// Shows the active tab: activates it in its engine, shows that engine and hides the
     /// other, then puts keyboard focus where `focus` says.
     fn show_active(&mut self, focus: Focus) {
-        let Some(tab) = self.tabs.active().copied() else {
+        let Some(mut tab) = self.tabs.active().copied() else {
             return;
         };
+        if tab.asleep {
+            self.wake(tab.id);
+            match self.tabs.get(tab.id).copied() {
+                Some(woken) if !woken.asleep => tab = woken,
+                _ => return,
+            }
+        }
         if let Err(error) = self.engine(tab.engine).activate(tab.engine_tab) {
             log::warn!("activating tab {}: {error}", tab.id);
         }
@@ -201,12 +289,147 @@ impl Running {
             self.servo_window.set_visible(false);
         }
         match focus {
-            Focus::Address => {
-                self.chrome.focus();
-                self.chrome
-                    .run_script("window.ui && window.ui.focusAddress();");
-            }
+            Focus::EmptyAddress => self.focus_address(true),
             Focus::Page => self.focus_page(),
+        }
+    }
+
+    fn focus_address(&mut self, empty: bool) {
+        self.chrome.focus();
+        self.chrome
+            .run_script(&format!("window.ui && window.ui.focusAddress({empty});"));
+    }
+
+    /// Sends a tab's zoom to its engine, if it isn't 100%.
+    fn apply_zoom(&mut self, id: u64) {
+        let Some(tab) = self.tabs.get(id).copied() else {
+            return;
+        };
+        if tab.asleep || tab.zoom == 100 {
+            return;
+        }
+        if let Err(error) = self
+            .engine(tab.engine)
+            .set_zoom(tab.engine_tab, f64::from(tab.zoom) / 100.0)
+        {
+            log::warn!("zooming tab {id}: {error}");
+        }
+    }
+
+    /// Zooms the active tab in, out (`Some(true)`, `Some(false)`) or back to 100% (`None`).
+    fn zoom(&mut self, direction: Option<bool>) {
+        let Some(tab) = self.tabs.active().copied() else {
+            return;
+        };
+        let zoom = direction.map_or(100, |zoom_in| zoom_step(tab.zoom, zoom_in));
+        match self
+            .engine(tab.engine)
+            .set_zoom(tab.engine_tab, f64::from(zoom) / 100.0)
+        {
+            Ok(()) => {
+                if let Some(tab) = self.tabs.get_mut(tab.id) {
+                    tab.zoom = zoom;
+                }
+            }
+            Err(error) => log::warn!("zooming tab {}: {error}", tab.id),
+        }
+    }
+
+    /// Closes a background tab's page to free its memory, keeping what's needed to reopen
+    /// it. Returns false if the tab can't sleep now.
+    fn put_to_sleep(&mut self, id: u64) -> bool {
+        let Some(tab) = self.tabs.get(id).copied() else {
+            return false;
+        };
+        let active = self.tabs.active().map(|t| t.id) == Some(id);
+        if active || tab.asleep || !self.engine(tab.engine).can_sleep(tab.engine_tab) {
+            return false;
+        }
+        let Some(info) = self.engine(tab.engine).tab_info(tab.engine_tab) else {
+            return false;
+        };
+        // Pages still loading, or with no address yet, stay open.
+        if is_loading(info.load) {
+            return false;
+        }
+        let Some(url) = info.url.as_deref().and_then(|url| Url::parse(url).ok()) else {
+            return false;
+        };
+        if let Err(error) = self.engine(tab.engine).close_tab(tab.engine_tab) {
+            log::warn!("putting tab {id} to sleep: {error}");
+            return false;
+        }
+        log::info!("tab {id} ({url}) was idle; closed it to save memory");
+        let title = info.title.unwrap_or_default();
+        self.asleep.insert(
+            id,
+            Asleep {
+                url,
+                title,
+                favicon: info.favicon,
+            },
+        );
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.asleep = true;
+        }
+        true
+    }
+
+    /// Reopens a sleeping tab at the address it had.
+    fn wake(&mut self, id: u64) {
+        let Some(tab) = self.tabs.get(id).copied() else {
+            return;
+        };
+        let Some(asleep) = self.asleep.remove(&id) else {
+            return;
+        };
+        match self.engine(tab.engine).open_tab(&asleep.url) {
+            Ok(engine_tab) => {
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.engine_tab = engine_tab;
+                    tab.asleep = false;
+                }
+                self.apply_zoom(id);
+            }
+            Err(error) => {
+                log::error!("waking tab {id} at {}: {error}", asleep.url);
+                self.asleep.insert(id, asleep);
+            }
+        }
+    }
+
+    /// Puts background tabs that went unused for a while to sleep. Sooner, and the least
+    /// recently used first, when the computer is short of memory.
+    fn sleep_idle_tabs(&mut self) {
+        let Some(after) = self.sleep_after else {
+            return;
+        };
+        let pressure = platform::memory_load_percent().is_some_and(|load| load >= PRESSURE_LOAD);
+        let idle_for = if pressure {
+            after.min(PRESSURE_IDLE)
+        } else {
+            after
+        };
+        let now = Instant::now();
+        let active = self.tabs.active().map(|tab| tab.id);
+        let mut idle: Vec<(Instant, u64)> = self
+            .tabs
+            .iter()
+            .filter(|tab| Some(tab.id) != active && !tab.asleep)
+            .filter(|tab| now.duration_since(tab.last_active) >= idle_for)
+            .map(|tab| (tab.last_active, tab.id))
+            .collect();
+        idle.sort();
+        let mut slept = false;
+        for (_, id) in idle {
+            slept |= self.put_to_sleep(id);
+        }
+        if slept {
+            self.schedule_release();
+            if let Some(tab) = self.tabs.active().copied() {
+                // Keep the engine showing the tab the browser shows.
+                let _ = self.engine(tab.engine).activate(tab.engine_tab);
+            }
         }
     }
 
@@ -230,16 +453,34 @@ impl Running {
     fn open_new_tab(&mut self, url: Option<Url>) {
         let (url, focus) = match url {
             Some(url) => (url, Focus::Page),
-            None => (ui::new_tab_url(), Focus::Address),
+            None => (ui::new_tab_url(), Focus::EmptyAddress),
         };
-        let kind = self.rules.engine_for(&url);
+        let (kind, route) = self.engine_for(&url);
         match self.engine(kind).open_tab(&url) {
             Ok(engine_tab) => {
-                self.tabs.add(kind, engine_tab, false);
+                let id = self.tabs.add(kind, engine_tab, false);
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.route = route;
+                }
                 self.show_active(focus);
             }
             Err(error) => log::error!("opening {url}: {error}"),
         }
+    }
+
+    /// Gives memory back once closed or sleeping pages have had time to free theirs.
+    fn schedule_release(&mut self) {
+        let now = Instant::now();
+        self.release_at = vec![now + Duration::from_secs(3), now + Duration::from_secs(20)];
+    }
+
+    /// Runs a memory release that is due. Returns the next one, if any.
+    fn release_if_due(&mut self, now: Instant) -> Option<Instant> {
+        if self.release_at.first().is_some_and(|due| *due <= now) {
+            self.release_at.remove(0);
+            self.servo.release_memory();
+        }
+        self.release_at.first().copied()
     }
 
     /// Closes a tab. Returns false when it was the last one, so the window should close.
@@ -247,26 +488,29 @@ impl Running {
         let Some(tab) = self.tabs.remove(id) else {
             return true;
         };
-        if let Err(error) = self.engine(tab.engine).close_tab(tab.engine_tab) {
+        if tab.asleep {
+            self.asleep.remove(&id);
+        } else if let Err(error) = self.engine(tab.engine).close_tab(tab.engine_tab) {
             log::warn!("closing tab {id}: {error}");
         }
         if self.tabs.is_empty() {
             return false;
         }
+        self.schedule_release();
         self.show_active(Focus::Page);
         true
     }
 
     fn navigate(&mut self, text: &str) {
         let url = address::parse(text);
-        let wanted = self.rules.engine_for(&url);
+        let (wanted, route) = self.engine_for(&url);
         let Some(tab) = self.tabs.active().copied() else {
             self.open_new_tab(Some(url));
             return;
         };
         if let Some(tab) = self.tabs.get_mut(tab.id) {
             // Typing an address hands the choice of engine back to the site list.
-            tab.engine_chosen = false;
+            tab.route = route;
         }
         if tab.engine == wanted {
             if let Err(error) = self.engine(tab.engine).navigate(tab.engine_tab, &url) {
@@ -274,7 +518,7 @@ impl Running {
             }
             self.focus_page();
         } else {
-            self.move_tab(tab.id, wanted, &url);
+            self.move_tab(tab.id, wanted, &url, route);
         }
     }
 
@@ -292,10 +536,7 @@ impl Running {
             EngineKind::Servo => EngineKind::System,
             EngineKind::System => EngineKind::Servo,
         };
-        if let Some(tab) = self.tabs.get_mut(tab.id) {
-            tab.engine_chosen = true;
-        }
-        self.move_tab(tab.id, to, &url);
+        self.move_tab(tab.id, to, &url, Route::ByHand);
     }
 
     /// Carries out one interface command. Returns false when the window should close.
@@ -351,6 +592,10 @@ impl Running {
             }
             C::SwitchEngine => self.switch_engine(),
             C::FocusPage => self.focus_page(),
+            C::FocusAddress => self.focus_address(false),
+            C::ZoomIn => self.zoom(Some(true)),
+            C::ZoomOut => self.zoom(Some(false)),
+            C::ZoomReset => self.zoom(None),
         }
         true
     }
@@ -361,10 +606,18 @@ impl Running {
         let mut views = Vec::new();
         let mut active_info = None;
         for tab in self.tabs.iter().copied().collect::<Vec<_>>() {
-            let info = self
-                .engine(tab.engine)
-                .tab_info(tab.engine_tab)
-                .unwrap_or_default();
+            let info = match self.asleep.get(&tab.id) {
+                Some(asleep) => engine_api::TabInfo {
+                    url: Some(asleep.url.to_string()),
+                    title: Some(asleep.title.clone()),
+                    favicon: asleep.favicon.clone(),
+                    ..Default::default()
+                },
+                None => self
+                    .engine(tab.engine)
+                    .tab_info(tab.engine_tab)
+                    .unwrap_or_default(),
+            };
             let url = info.url.clone().unwrap_or_default();
             let title = match (&info.crashed, info.title.as_deref()) {
                 (Some(_), _) => "Page crashed".to_owned(),
@@ -383,12 +636,24 @@ impl Running {
                 engine: engine_name(tab.engine),
                 active: is_active,
                 crashed: info.crashed.is_some(),
+                favicon: info.favicon.clone(),
+                asleep: tab.asleep,
+                reason: tab.route.explain(tab.engine, ui::SYSTEM_NAME),
             });
             if is_active {
-                active_info = Some((tab.engine, info));
+                active_info = Some((tab, info));
             }
         }
-        let (engine, info) = active_info.unwrap_or((EngineKind::Servo, Default::default()));
+        let (engine, reason, active_id, zoom) = match &active_info {
+            Some((tab, _)) => (
+                tab.engine,
+                tab.route.explain(tab.engine, ui::SYSTEM_NAME),
+                tab.id,
+                u32::from(tab.zoom),
+            ),
+            None => (EngineKind::Servo, String::new(), 0, 100),
+        };
+        let info = active_info.map(|(_, info)| info).unwrap_or_default();
         let address = info
             .url
             .filter(|url| !ui::is_new_tab(url))
@@ -406,6 +671,9 @@ impl Running {
             loading: is_loading(info.load),
             engine: engine_name(engine),
             system_name: ui::SYSTEM_NAME,
+            engine_reason: reason,
+            active_id,
+            zoom,
         };
         if self.shown.as_ref() != Some(&state) {
             self.chrome.run_script(&state.script());
@@ -418,41 +686,23 @@ impl Running {
     }
 
     /// The browser command for a shortcut typed while Servo's area or the window has focus.
-    fn shortcut(&mut self, key: &Key) -> Option<ui::Command> {
-        use ui::Command as C;
+    fn shortcut(&self, key: &Key) -> Option<ui::Command> {
         let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
         let alt = self.modifiers.alt_key();
         let shift = self.modifiers.shift_key();
-        Some(match key {
-            Key::Named(NamedKey::F5) => C::Reload,
-            Key::Named(NamedKey::Tab) if ctrl => {
-                if shift {
-                    C::PrevTab
-                } else {
-                    C::NextTab
-                }
-            }
-            Key::Named(NamedKey::ArrowLeft) if alt => C::Back,
-            Key::Named(NamedKey::ArrowRight) if alt => C::Forward,
-            Key::Named(NamedKey::BrowserBack) => C::Back,
-            Key::Named(NamedKey::BrowserForward) => C::Forward,
-            Key::Character(c) if ctrl => match c.to_ascii_lowercase().as_str() {
-                "t" => C::NewTab,
-                "w" => C::CloseTab { id: None },
-                "r" => C::Reload,
-                "l" => {
-                    self.chrome.focus();
-                    self.chrome
-                        .run_script("window.ui && window.ui.focusAddress();");
-                    return None;
-                }
-                digit if digit.len() == 1 && ("1"..="9").contains(&digit) => C::ActivateIndex {
-                    index: digit.parse::<usize>().unwrap_or(1) - 1,
-                },
-                _ => return None,
-            },
+        let name = match key {
+            Key::Named(NamedKey::F5) => "F5",
+            Key::Named(NamedKey::Tab) => "Tab",
+            Key::Named(NamedKey::ArrowLeft) => "ArrowLeft",
+            Key::Named(NamedKey::ArrowRight) => "ArrowRight",
+            Key::Named(NamedKey::PageUp) => "PageUp",
+            Key::Named(NamedKey::PageDown) => "PageDown",
+            Key::Named(NamedKey::BrowserBack) => "BrowserBack",
+            Key::Named(NamedKey::BrowserForward) => "BrowserForward",
+            Key::Character(c) => c.as_str(),
             _ => return None,
-        })
+        };
+        Shortcut::for_key(name, ctrl, alt, shift).map(ui::Command::for_shortcut)
     }
 }
 
@@ -576,10 +826,16 @@ impl App {
         servo.set_theme(theme_of(&main));
 
         // SAFETY: the main window outlives the engine: `Running` drops engines first.
-        let system = unsafe { SystemEngine::new(parent, page, self.waker()) }
+        let mut system = unsafe { SystemEngine::new(parent, page, self.waker()) }
             .map_err(|e| anyhow!("starting the system webview: {e}"))?;
 
+        // One ad blocker for both engines, so the lists are in memory once.
+        let filter = Rc::new(RefCell::new(content_filter::Filter::load()));
+        servo.set_content_filter(filter.clone());
+        system.set_filter_hooks(filter_hooks(&filter));
+
         let mut running = Running {
+            filter,
             chrome,
             servo,
             system,
@@ -592,6 +848,12 @@ impl App {
             shown_title: String::new(),
             cursor: PhysicalPosition::default(),
             modifiers: ModifiersState::empty(),
+            asleep: HashMap::new(),
+            sleep_after: sleep_after(),
+            next_sleep_check: Instant::now() + SLEEP_CHECK,
+            challenged: HashSet::new(),
+            release_at: Vec::new(),
+            occluded: false,
         };
         running.relayout();
         running.open_new_tab(self.start.take());
@@ -633,6 +895,32 @@ impl ApplicationHandler<UserEvent> for App {
         self.tick(event_loop);
     }
 
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= running.next_sleep_check {
+            running.next_sleep_check = now + SLEEP_CHECK;
+            running.sleep_idle_tabs();
+            running.sync_interface();
+        }
+        running.filter.borrow_mut().update();
+        let mut wake = running.next_sleep_check;
+        if let Some(due) = running.release_if_due(now) {
+            wake = wake.min(due);
+        }
+        // A Servo draw that was put off to keep to the display's frame rate.
+        if let Some(due) = running.servo.paint_due() {
+            if due <= now {
+                running.servo_window.request_redraw();
+            } else {
+                wake = wake.min(due);
+            }
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
+    }
+
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -653,6 +941,20 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } if !is_servo => {
                 running.servo.set_scale_factor(scale_factor as f32);
                 running.relayout();
+            }
+            // Minimized or covered: hide Servo's pages so Servo stops animating and drawing
+            // them, as it does for background tabs.
+            WindowEvent::Occluded(occluded) if !is_servo && occluded != running.occluded => {
+                running.occluded = occluded;
+                let servo_active = running
+                    .tabs
+                    .active()
+                    .is_some_and(|tab| tab.engine == EngineKind::Servo);
+                if occluded {
+                    running.servo.set_visible(false);
+                } else if servo_active {
+                    running.servo.set_visible(true);
+                }
             }
             WindowEvent::ThemeChanged(theme) if !is_servo => {
                 running.servo.set_theme(match theme {
@@ -733,5 +1035,26 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {}
         }
         self.tick(event_loop);
+    }
+}
+
+/// The ad blocker, in the form the system webview engine takes it.
+fn filter_hooks(filter: &Rc<RefCell<content_filter::Filter>>) -> engine_api::FilterHooks {
+    let block = filter.clone();
+    let site = filter.clone();
+    let generic = filter.clone();
+    engine_api::FilterHooks {
+        block: Rc::new(move |url, page, kind| {
+            block
+                .borrow()
+                .should_block(url, page, content_filter::request_kind(kind))
+        }),
+        site_script: Rc::new(move |page| {
+            content_filter::style_script(&site.borrow().page_resources(page).hide)
+        }),
+        collect_script: content_filter::COLLECT_SCRIPT,
+        generic_script: Rc::new(move |page, collected| {
+            content_filter::style_script(&generic.borrow().class_id_selectors(page, collected))
+        }),
     }
 }
