@@ -71,6 +71,8 @@ const EMERGENCY_LOAD: u32 = 96;
 /// How long to wait after putting tabs to sleep for memory before doing it again, so
 /// the memory they held has time to be given back.
 const RELIEF_GAP: Duration = Duration::from_secs(3);
+/// The longest a picked tab waits for memory being freed before it wakes anyway.
+const ROOM_WAIT: Duration = Duration::from_millis(1500);
 /// A page whose process stopped reloads by itself once in this long; after that it waits
 /// for the user, so a page that keeps crashing doesn't loop.
 const AUTO_RELOAD_GAP: Duration = Duration::from_secs(60);
@@ -203,7 +205,23 @@ fn revive(
                 }
             }
             None => {
-                dead.tabs.remove(tab.id);
+                // Keep the tab rather than lose it: it reopens as a new tab page.
+                log::warn!(
+                    "tab {} had no address when its engine stopped ({:?}); it reopens as a new tab",
+                    tab.id,
+                    info.load
+                );
+                dead.asleep.insert(
+                    tab.id,
+                    Asleep {
+                        url: ui::new_tab_url_with(space.mode, &[]),
+                        title: "New tab".to_owned(),
+                        favicon: None,
+                    },
+                );
+                if let Some(tab) = dead.tabs.get_mut(tab.id) {
+                    tab.asleep = true;
+                }
             }
         }
     }
@@ -512,6 +530,9 @@ struct Running {
     /// A page is full screen: it fills the window and the interface is hidden.
     fullscreen: bool,
     next_pressure: Instant,
+    /// A tab picked while asleep that waits for memory the browser just freed to be
+    /// handed back: (tab id, the memory level to wait for, when to wake it anyway).
+    pending_wake: Option<(u64, u32, Instant)>,
     /// When background tabs were last put to sleep because memory was nearly full.
     last_relief: Option<Instant>,
     /// Memory is nearly full now (so it's logged once each time).
@@ -894,10 +915,11 @@ impl Running {
     /// it reckons what one more page costs (what an open page holds on average) and, if
     /// that would take memory past `PRESSURE_LOAD`, puts enough of the least used
     /// background tabs to sleep first. The user picked the tab, so no gap applies.
-    fn make_room(&mut self) {
-        let Some(pressure) = memory_pressure() else {
-            return;
-        };
+    ///
+    /// Returns the memory level to wait for when tabs were put to sleep: their memory is
+    /// handed back a moment later, and a page that loads before then may not get it.
+    fn make_room(&mut self) -> Option<u32> {
+        let pressure = memory_pressure()?;
         self.peak_pressure = self.peak_pressure.max(pressure);
         let candidates = self.sleep_candidates();
         // Pages in memory now: the background ones that could sleep, plus the one showing.
@@ -905,7 +927,7 @@ impl Running {
         let cost = page_cost_percent(open).unwrap_or(5);
         let target = PRESSURE_LOAD.saturating_sub(cost);
         if pressure <= target {
-            return;
+            return None;
         }
         let need = pressure - target;
         let take = need.div_ceil(cost.max(1)) as usize;
@@ -915,6 +937,51 @@ impl Running {
             log::info!(
                 "{slept} tabs put to sleep at {pressure}% memory to make room for a page (about {cost}% each)"
             );
+            return Some(target);
+        }
+        None
+    }
+
+    /// Wakes the tab that waits for memory once that memory is back, or after
+    /// `ROOM_WAIT` at the most. Forgets it if another tab was picked meanwhile.
+    fn finish_pending_wake(&mut self) {
+        let Some((id, target, deadline)) = self.pending_wake else {
+            return;
+        };
+        let still_wanted = self
+            .space
+            .tabs
+            .active()
+            .is_some_and(|tab| tab.id == id && tab.asleep);
+        if !still_wanted {
+            self.pending_wake = None;
+            return;
+        }
+        let ready = memory_pressure().is_none_or(|pressure| pressure <= target);
+        if ready || Instant::now() >= deadline {
+            self.pending_wake = None;
+            self.wake_active(Focus::Page);
+            self.sync_interface();
+        }
+    }
+
+    /// Wakes the active tab and shows it.
+    fn wake_active(&mut self, focus: Focus) {
+        let Some(tab) = self.space.tabs.active().copied() else {
+            return;
+        };
+        if tab.asleep {
+            self.space.wake(tab.id);
+        }
+        let Some(tab) = self.space.tabs.get(tab.id).copied().filter(|t| !t.asleep) else {
+            return;
+        };
+        if let Err(error) = self.space.system.activate(tab.engine_tab) {
+            log::warn!("activating tab {}: {error}", tab.id);
+        }
+        match focus {
+            Focus::EmptyAddress => self.focus_address(true),
+            Focus::Page => self.focus_page(),
         }
     }
 
@@ -999,7 +1066,13 @@ impl Running {
             return;
         };
         if tab.asleep {
-            self.make_room();
+            if let Some(target) = self.make_room() {
+                // Wake it once the memory just freed is handed back (well under a
+                // second), so its page has room to load into.
+                self.pending_wake = Some((tab.id, target, Instant::now() + ROOM_WAIT));
+                return;
+            }
+            self.pending_wake = None;
             self.space.wake(tab.id);
             match self.space.tabs.get(tab.id).copied() {
                 Some(woken) if !woken.asleep => tab = woken,
@@ -1081,7 +1154,7 @@ impl Running {
             }
         };
         self.set_fullscreen(false);
-        self.make_room();
+        let _ = self.make_room();
         match self.space.system.open_tab(&url) {
             Ok(engine_tab) => {
                 self.space.tabs.add(engine_tab, false);
@@ -1798,6 +1871,7 @@ impl App {
             occluded: false,
             fullscreen: false,
             next_pressure: now + pressure_every(),
+            pending_wake: None,
             last_relief: None,
             under_pressure: false,
             restarts: Vec::new(),
@@ -1929,6 +2003,7 @@ impl ApplicationHandler<UserEvent> for App {
         if focus.is_some() {
             running.sync_interface();
         }
+        running.finish_pending_wake();
         if now >= running.next_pressure {
             running.next_pressure = now + pressure_every();
             running.relieve_memory();
@@ -1940,7 +2015,11 @@ impl ApplicationHandler<UserEvent> for App {
         }
         running.filter.borrow_mut().update();
         let test = testing.then(|| now + Duration::from_millis(250));
-        let wake = [clipboard, focus, test].into_iter().flatten().fold(
+        let room = running
+            .pending_wake
+            .is_some()
+            .then(|| now + Duration::from_millis(50));
+        let wake = [clipboard, focus, test, room].into_iter().flatten().fold(
             running
                 .next_tidy
                 .min(running.next_memory_log)
