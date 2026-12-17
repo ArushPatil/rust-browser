@@ -1,0 +1,72 @@
+//! How one engine keeps its pages' data, and what it lets WebView2 do.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use engine_api::NavigationCheck;
+
+/// The settings one [`SystemEngine`](crate::SystemEngine) runs with. The browser makes one
+/// engine per mode: Everyday shares the interface's WebView2 browser and storage, while
+/// Bank and Private each get a sealed engine of their own.
+#[derive(Clone, Default)]
+pub struct Profile {
+    /// A folder for an engine of its own: its own WebView2 browser process and storage,
+    /// sealed off from every other engine. `None` shares the interface's (Everyday).
+    pub data_dir: Option<PathBuf>,
+    /// Keep cookies, site storage and history in memory only, so nothing about the pages
+    /// is written to disk and all of it is gone when the engine closes.
+    pub in_private: bool,
+    /// Let WebView2 offer to save passwords and fill in forms.
+    pub autofill: bool,
+    /// Microsoft SmartScreen site checks (each new site's address goes to Microsoft).
+    /// Only changes an engine with its own `data_dir`; the shared one keeps it on.
+    pub smartscreen: bool,
+    /// Turn off WebView2's background requests that pages don't need (only for an
+    /// engine with its own `data_dir`).
+    pub quiet_network: bool,
+    /// How long a tab stays hidden before WebView2 suspends it; `None` never.
+    pub suspend_after: Option<Duration>,
+    /// Checks each page address before a tab goes there.
+    pub navigation_check: Option<NavigationCheck>,
+}
+
+/// How long hidden tabs wait before they're suspended, unless a mode says otherwise:
+/// `RUST_BROWSER_SUSPEND_SECONDS`, 120 by default, 0 for never.
+pub fn default_suspend_after() -> Option<Duration> {
+    let seconds = std::env::var("RUST_BROWSER_SUSPEND_SECONDS")
+        .ok()
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .unwrap_or(120.0);
+    (seconds > 0.0).then(|| Duration::from_secs_f64(seconds))
+}
+
+/// The WebView2 browser arguments for a new environment. Edge's mini menu and PDF pop-up
+/// stay off as wry has them; domain reliability reports and link-audit pings are always
+/// off; SmartScreen and background requests follow the profile.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn browser_args(smartscreen: bool, quiet_network: bool) -> String {
+    let mut features = String::from("msWebOOUI,msPdfOOUI");
+    if !smartscreen {
+        features.push_str(",msSmartScreenProtection");
+    }
+    let mut args = format!("--disable-features={features} --disable-domain-reliability --no-pings");
+    if quiet_network {
+        args.push_str(" --disable-background-networking");
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_args_follow_the_profile() {
+        let everyday = browser_args(true, false);
+        assert!(!everyday.contains("SmartScreen"));
+        assert!(everyday.contains("--no-pings"));
+        let bank = browser_args(false, true);
+        assert!(bank.contains("msSmartScreenProtection"));
+        assert!(bank.contains("--disable-background-networking"));
+    }
+}

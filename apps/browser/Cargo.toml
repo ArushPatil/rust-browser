@@ -14,6 +14,7 @@ engine-system.workspace = true
 env_logger.workspace = true
 log.workspace = true
 platform.workspace = true
+site-guard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true

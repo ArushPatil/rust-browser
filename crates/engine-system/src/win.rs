@@ -16,11 +16,13 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2_2,
-    ICoreWebView2_3, ICoreWebView2_8, ICoreWebView2_19,
+    ICoreWebView2_3, ICoreWebView2_8, ICoreWebView2_13, ICoreWebView2_19, ICoreWebView2Profile7,
+    ICoreWebView2Settings4,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
-    DOMContentLoadedEventHandler, ProcessFailedEventHandler, TrySuspendCompletedHandler,
+    DOMContentLoadedEventHandler, ProcessFailedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler, TrySuspendCompletedHandler,
     WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
@@ -202,6 +204,21 @@ pub(crate) fn attach(webview: &WebView, tab: TabId, shared: &Rc<Shared>) {
     };
     let mut token = 0i64;
 
+    if !shared.profile.autofill {
+        // SAFETY: plain COM calls on the live webview's settings object.
+        let result = unsafe {
+            core.Settings()
+                .and_then(|settings| settings.cast::<ICoreWebView2Settings4>())
+                .and_then(|settings| {
+                    settings.SetIsPasswordAutosaveEnabled(false)?;
+                    settings.SetIsGeneralAutofillEnabled(false)
+                })
+        };
+        if let Err(error) = result {
+            log::warn!("can't turn off password saving in a WebView2 page: {error}");
+        }
+    }
+
     let weak = Rc::downgrade(shared);
     let parsed = DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
         if let Some(shared) = weak.upgrade() {
@@ -346,5 +363,54 @@ pub(crate) fn suspend(webview: &WebView, tab: TabId) {
     };
     if let Err(error) = result {
         log::debug!("suspending tab {tab}: {error}");
+    }
+}
+
+/// Adds each unpacked extension folder in `dir` to the profile `webview` uses. A failure
+/// (an older WebView2 runtime, a broken extension) is logged and the browser carries on.
+pub(crate) fn load_extensions(webview: &WebView, dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let folders: Vec<_> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    if folders.is_empty() {
+        return;
+    }
+    // SAFETY: plain COM calls on wry's live controller and the webview it owns.
+    let profile = unsafe {
+        webview
+            .controller()
+            .CoreWebView2()
+            .and_then(|core| core.cast::<ICoreWebView2_13>())
+            .and_then(|core| core.Profile())
+            .and_then(|profile| profile.cast::<ICoreWebView2Profile7>())
+    };
+    let profile = match profile {
+        Ok(profile) => profile,
+        Err(error) => {
+            log::warn!("this WebView2 runtime can't load extensions: {error}");
+            return;
+        }
+    };
+    for folder in folders {
+        let name = folder.display().to_string();
+        let path = windows::core::HSTRING::from(folder.as_path());
+        let handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
+            move |result, _extension| {
+                match result {
+                    Ok(()) => log::info!("loaded extension {name}"),
+                    Err(error) => log::warn!("couldn't load extension {name}: {error}"),
+                }
+                Ok(())
+            },
+        ));
+        // SAFETY: `profile` is live; WebView2 keeps the handler until it completes.
+        if let Err(error) = unsafe { profile.AddBrowserExtension(&path, &handler) } {
+            log::warn!("couldn't load extension {}: {error}", folder.display());
+        }
     }
 }

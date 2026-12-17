@@ -11,9 +11,11 @@ use engine_api::{
 };
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
-use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
+use wry::{
+    NewWindowFeatures, NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
+};
 
-use crate::ChromeView;
+use crate::{ChromeView, Profile};
 
 /// Wakes the shell's event loop. Called on the UI thread after a page event arrives, so the
 /// shell calls [`Engine::pump`] and the event reaches it.
@@ -65,11 +67,15 @@ pub(crate) struct Shared {
     pub(crate) fullscreen: RefCell<Vec<(TabId, bool)>>,
     /// Pages that closed themselves with `window.close()`.
     pub(crate) closed_by_page: RefCell<Vec<TabId>>,
-    /// The interface's WebView2 environment, shared by every tab: one browser process,
-    /// and new tabs open without starting a new one.
+    /// Addresses the profile's navigation check stopped, and why.
+    blocked: RefCell<Vec<(TabId, String, String)>>,
+    pub(crate) profile: Profile,
+    /// The WebView2 environment every tab of this engine uses: one browser process, and
+    /// new tabs open without starting a new one. The interface's for a shared profile;
+    /// for a sealed one, the environment its first tab started.
     #[cfg(windows)]
     pub(crate) environment:
-        Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>,
+        RefCell<Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>>,
 }
 
 impl Shared {
@@ -101,7 +107,19 @@ fn build_tab(
     let load = Rc::downgrade(shared);
     let title = Rc::downgrade(shared);
     let popup = Rc::downgrade(shared);
-    let mut builder = WebViewBuilder::new()
+    let check = Rc::downgrade(shared);
+    // A sealed engine's first tab starts its own WebView2 browser in the profile's folder.
+    let mut context = WebContext::new(shared.profile.data_dir.clone());
+    #[cfg(windows)]
+    let own_browser = shared.environment.borrow().is_none() && shared.profile.data_dir.is_some();
+    #[cfg(not(windows))]
+    let own_browser = false;
+    let builder = if own_browser {
+        WebViewBuilder::new_with_web_context(&mut context)
+    } else {
+        WebViewBuilder::new()
+    };
+    let mut builder = builder
         .with_bounds(rect(shared.bounds.get()))
         .with_visible(visible)
         .with_on_page_load_handler(move |event, url| {
@@ -135,19 +153,59 @@ fn build_tab(
             }
             shared.wake();
         })
-        .with_new_window_req_handler(move |url, features| new_window(&popup, url, features));
+        .with_new_window_req_handler(move |url, features| new_window(&popup, url, features))
+        .with_navigation_handler(move |url| allow_navigation(&check, tab, url))
+        .with_incognito(shared.profile.in_private);
     if let Some(url) = url {
         builder = builder.with_url(url.as_str());
     }
     #[cfg(windows)]
-    if let Some(environment) = &shared.environment {
+    {
         use wry::WebViewBuilderExtWindows;
-        builder = builder.with_environment(environment.clone());
+        builder = match shared.environment.borrow().clone() {
+            Some(environment) => builder.with_environment(environment),
+            None => builder.with_additional_browser_args(crate::profile::browser_args(
+                shared.profile.smartscreen,
+                shared.profile.quiet_network,
+            )),
+        };
     }
     let webview = builder.build_as_child(&shared.parent).map_err(backend)?;
     #[cfg(windows)]
+    {
+        use wry::WebViewExtWindows;
+        let mut environment = shared.environment.borrow_mut();
+        if environment.is_none() {
+            log::info!(
+                "started a sealed WebView2 engine in {:?}",
+                shared.profile.data_dir
+            );
+            *environment = Some(webview.environment());
+        }
+    }
+    #[cfg(windows)]
     crate::win::attach(&webview, tab, shared);
     Ok(webview)
+}
+
+/// Asks the profile's navigation check about `url`; a stopped address is reported to the
+/// shell.
+fn allow_navigation(shared: &Weak<Shared>, tab: TabId, url: String) -> bool {
+    let Some(shared) = shared.upgrade() else {
+        return true;
+    };
+    let Some(check) = shared.profile.navigation_check.clone() else {
+        return true;
+    };
+    match check(&url) {
+        None => true,
+        Some(reason) => {
+            log::info!("stopped {url}: {reason}");
+            shared.blocked.borrow_mut().push((tab, url, reason));
+            shared.wake();
+            false
+        }
+    }
 }
 
 /// A page asked for a new window. On Windows the new window becomes a tab of ours that
@@ -162,7 +220,7 @@ fn new_window(
         return NewWindowResponse::Deny;
     };
     #[cfg(windows)]
-    if shared.environment.is_some() {
+    if shared.environment.borrow().is_some() {
         use wry::WebViewExtWindows;
         let tab = shared.allocate(&url);
         match build_tab(&shared, tab, None, false) {
@@ -207,17 +265,6 @@ pub(crate) fn usable_icon_url(text: &str) -> Option<String> {
     matches!(url.scheme(), "http" | "https").then(|| url.to_string())
 }
 
-/// How long a hidden tab waits before WebView2 suspends it (no scripts or timers run,
-/// and most of its memory is given back). Set `RUST_BROWSER_SUSPEND_SECONDS` to change
-/// it; 0 turns it off.
-fn suspend_after() -> Option<Duration> {
-    let seconds = std::env::var("RUST_BROWSER_SUSPEND_SECONDS")
-        .ok()
-        .and_then(|text| text.trim().parse::<f64>().ok())
-        .unwrap_or(120.0);
-    (seconds > 0.0).then(|| Duration::from_secs_f64(seconds))
-}
-
 /// The system webview engine. Lives on the UI thread.
 pub struct SystemEngine {
     shared: Rc<Shared>,
@@ -249,9 +296,13 @@ impl SystemEngine {
         bounds: Bounds,
         waker: Waker,
         chrome: &ChromeView,
+        profile: Profile,
     ) -> Result<Self, EngineError> {
         #[cfg(not(windows))]
         let _ = chrome;
+        #[cfg(windows)]
+        let environment = profile.data_dir.is_none().then(|| chrome.environment());
+        let suspend_after = profile.suspend_after;
         let (script_tx, script_rx) = mpsc::channel();
         let shared = Rc::new(Shared {
             parent: Parent(parent),
@@ -268,8 +319,10 @@ impl SystemEngine {
             shortcuts: RefCell::default(),
             fullscreen: RefCell::default(),
             closed_by_page: RefCell::default(),
+            blocked: RefCell::default(),
+            profile,
             #[cfg(windows)]
-            environment: Some(chrome.environment()),
+            environment: RefCell::new(environment),
         });
         Ok(Self {
             shared,
@@ -283,7 +336,7 @@ impl SystemEngine {
             events: Vec::new(),
             hidden_since: HashMap::new(),
             suspended: HashSet::new(),
-            suspend_after: suspend_after(),
+            suspend_after,
         })
     }
 
@@ -595,6 +648,11 @@ impl Engine for SystemEngine {
         let shortcuts = std::mem::take(&mut *self.shared.shortcuts.borrow_mut());
         self.events
             .extend(shortcuts.into_iter().map(EngineEvent::Shortcut));
+        let blocked = std::mem::take(&mut *self.shared.blocked.borrow_mut());
+        for (tab, url, reason) in blocked {
+            self.events
+                .push(EngineEvent::NavigationBlocked { tab, url, reason });
+        }
         let fullscreen = std::mem::take(&mut *self.shared.fullscreen.borrow_mut());
         for (tab, on) in fullscreen {
             // Only the page on screen may take the whole window.

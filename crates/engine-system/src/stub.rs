@@ -32,6 +32,7 @@ impl SystemEngine {
         _bounds: Bounds,
         _waker: Waker,
         _chrome: &ChromeView,
+        _profile: crate::Profile,
     ) -> Result<Self, EngineError> {
         Err(UNSUPPORTED)
     }

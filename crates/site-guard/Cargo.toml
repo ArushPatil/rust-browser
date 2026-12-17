@@ -1,0 +1,13 @@
+[package]
+name = "site-guard"
+description = "Decides which sites a tab may open: Bank mode's allowed list, Focus mode's blocked list, and the checks on every address."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+url.workspace = true
+
+[lints]
+workspace = true

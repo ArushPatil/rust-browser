@@ -1,0 +1,414 @@
+//! The four browsing modes and the rules each runs with.
+//!
+//! - **Everyday**: the normal browser. Ad and tracker blocking, tab sleep, extensions,
+//!   SmartScreen. Shares the interface's WebView2 browser and storage.
+//! - **Focus**: Everyday's storage (so sign-ins carry over) with its own tabs, faster tab
+//!   sleep, same-site tabs marked together, and distracting sites blocked for a set time.
+//! - **Bank**: a sealed WebView2 browser with its own folder, nothing kept on disk, no
+//!   extensions, no autofill, only banks and payment sites, the clipboard cleared after a
+//!   copy, and the folder deleted when Bank mode closes.
+//! - **Private**: a fresh sealed browser each time, nothing kept on disk, deleted on close.
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use engine_system::{Profile, default_suspend_after};
+use serde::{Deserialize, Serialize};
+use site_guard::{BANK_SITES, DISTRACTING_SITES, SiteList, host_of, is_blank};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Everyday,
+    Focus,
+    Bank,
+    Private,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 4] = [Mode::Everyday, Mode::Focus, Mode::Bank, Mode::Private];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Everyday => "Everyday",
+            Mode::Focus => "Focus",
+            Mode::Bank => "Bank",
+            Mode::Private => "Private",
+        }
+    }
+
+    /// Modes with a WebView2 browser and folder of their own, deleted when the mode
+    /// closes.
+    pub fn sealed(self) -> bool {
+        matches!(self, Mode::Bank | Mode::Private)
+    }
+}
+
+/// How long a Focus session blocks distracting sites: `RUST_BROWSER_FOCUS_MINUTES`,
+/// 50 by default.
+fn focus_length() -> Duration {
+    let minutes = std::env::var("RUST_BROWSER_FOCUS_MINUTES")
+        .ok()
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .filter(|minutes| *minutes > 0.0)
+        .unwrap_or(50.0);
+    Duration::from_secs_f64(minutes * 60.0)
+}
+
+/// How long a background tab stays open unused before its page is closed:
+/// `RUST_BROWSER_SLEEP_MINUTES`, 30 by default, 0 for never.
+pub fn default_sleep_after() -> Option<Duration> {
+    let minutes = std::env::var("RUST_BROWSER_SLEEP_MINUTES")
+        .ok()
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .unwrap_or(30.0);
+    (minutes > 0.0).then(|| Duration::from_secs_f64(minutes * 60.0))
+}
+
+/// The site lists and the Focus timer, shared by every mode's address check.
+pub struct Rules {
+    /// Sites Bank mode opens: [`BANK_SITES`] plus `RUST_BROWSER_BANK_SITES`.
+    pub bank_sites: SiteList,
+    /// Sites a Focus session blocks: [`DISTRACTING_SITES`] plus `RUST_BROWSER_FOCUS_BLOCK`.
+    pub distracting: SiteList,
+    focus_until: Cell<Option<Instant>>,
+    focus_length: Duration,
+}
+
+impl Rules {
+    pub fn load() -> Rc<Self> {
+        Rc::new(Self {
+            bank_sites: SiteList::with_env(BANK_SITES, "RUST_BROWSER_BANK_SITES"),
+            distracting: SiteList::with_env(DISTRACTING_SITES, "RUST_BROWSER_FOCUS_BLOCK"),
+            focus_until: Cell::new(None),
+            focus_length: focus_length(),
+        })
+    }
+
+    /// Starts a Focus session unless one is running.
+    pub fn start_focus(&self) {
+        if self.focus_left().is_none() {
+            self.focus_until
+                .set(Some(Instant::now() + self.focus_length));
+            log::info!(
+                "Focus session started: distracting sites blocked for {} minutes",
+                self.focus_length.as_secs() / 60
+            );
+        }
+    }
+
+    pub fn end_focus(&self) {
+        if self.focus_until.take().is_some() {
+            log::info!("Focus session ended");
+        }
+    }
+
+    /// Time left in the Focus session, if one is running.
+    pub fn focus_left(&self) -> Option<Duration> {
+        let until = self.focus_until.get()?;
+        let left = until.checked_duration_since(Instant::now())?;
+        (!left.is_zero()).then_some(left)
+    }
+
+    /// Whole minutes left in the Focus session, rounded up, for the toolbar.
+    pub fn focus_minutes_left(&self) -> Option<u32> {
+        self.focus_left()
+            .map(|left| left.as_secs().div_ceil(60).max(1) as u32)
+    }
+
+    /// Why Bank mode won't open `url`, or `None` if it may.
+    pub fn bank_check(&self, url: &str) -> Option<String> {
+        if is_blank(url) || crate::ui::is_new_tab(url) {
+            return None;
+        }
+        match host_of(url) {
+            Some(host) if self.bank_sites.contains(&host) => None,
+            Some(host) => Some(format!(
+                "{host} isn't on Bank mode's list of banks and payment sites"
+            )),
+            None => Some("Bank mode only opens bank and payment sites".to_owned()),
+        }
+    }
+
+    /// Why Focus mode won't open `url` right now, or `None` if it may.
+    pub fn focus_check(&self, url: &str) -> Option<String> {
+        let minutes = self.focus_minutes_left()?;
+        let host = host_of(url)?;
+        self.distracting.contains(&host).then(|| {
+            let unit = if minutes == 1 { "minute" } else { "minutes" };
+            format!("{host} is blocked in Focus for {minutes} more {unit}")
+        })
+    }
+}
+
+/// What a mode's engine and tabs run with.
+pub struct Setup {
+    pub profile: Profile,
+    /// How long an unused background tab keeps its page; `None` never closes it.
+    pub sleep_after: Option<Duration>,
+    /// The folder to delete when the mode closes.
+    pub wipe: Option<Wipe>,
+}
+
+/// Where sealed modes keep their WebView2 folders while they're open.
+fn sealed_root() -> PathBuf {
+    platform::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Sealed")
+}
+
+pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
+    let sealed_dir = mode
+        .sealed()
+        .then(|| sealed_root().join(format!("{}-{}", mode.label(), std::process::id())));
+    match mode {
+        Mode::Everyday => Setup {
+            profile: Profile {
+                autofill: true,
+                smartscreen: true,
+                suspend_after: default_suspend_after(),
+                ..Profile::default()
+            },
+            sleep_after: default_sleep_after(),
+            wipe: None,
+        },
+        Mode::Focus => {
+            let rules = rules.clone();
+            Setup {
+                profile: Profile {
+                    autofill: true,
+                    smartscreen: true,
+                    suspend_after: Some(Duration::from_secs(30)),
+                    navigation_check: Some(Rc::new(move |url: &str| rules.focus_check(url))),
+                    ..Profile::default()
+                },
+                sleep_after: Some(Duration::from_secs(10 * 60)),
+                wipe: None,
+            }
+        }
+        Mode::Bank => {
+            let rules = rules.clone();
+            Setup {
+                profile: Profile {
+                    data_dir: sealed_dir.clone(),
+                    in_private: true,
+                    autofill: false,
+                    // The allowed list already keeps Bank mode on known sites, and this
+                    // keeps bank addresses from going to Microsoft for checking.
+                    smartscreen: false,
+                    quiet_network: true,
+                    suspend_after: None,
+                    navigation_check: Some(Rc::new(move |url: &str| rules.bank_check(url))),
+                },
+                sleep_after: None,
+                wipe: sealed_dir.map(Wipe),
+            }
+        }
+        Mode::Private => Setup {
+            profile: Profile {
+                data_dir: sealed_dir.clone(),
+                in_private: true,
+                autofill: false,
+                smartscreen: true,
+                quiet_network: true,
+                suspend_after: default_suspend_after(),
+                navigation_check: None,
+            },
+            sleep_after: default_sleep_after(),
+            wipe: sealed_dir.map(Wipe),
+        },
+    }
+}
+
+/// Deletes a sealed mode's folder when dropped. Drop it after the engine: WebView2's
+/// processes take a moment to exit and let go of their files, so the delete retries in
+/// the background, and [`finish_wipes`] waits for it before the browser quits.
+pub struct Wipe(PathBuf);
+
+static WIPES: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+impl Drop for Wipe {
+    fn drop(&mut self) {
+        let dir = self.0.clone();
+        let handle = std::thread::spawn(move || wipe_dir(&dir));
+        if let Ok(mut wipes) = WIPES.lock() {
+            wipes.retain(|handle| !handle.is_finished());
+            wipes.push(handle);
+        }
+    }
+}
+
+fn wipe_dir(dir: &Path) {
+    for _ in 0..60 {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => {
+                log::info!("deleted {}", dir.display());
+                return;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+    log::warn!(
+        "couldn't delete {} yet; it goes the next time the browser starts",
+        dir.display()
+    );
+}
+
+/// Waits up to `limit` for sealed folders still being deleted.
+pub fn finish_wipes(limit: Duration) {
+    let deadline = Instant::now() + limit;
+    let handles = WIPES
+        .lock()
+        .map(|mut wipes| std::mem::take(&mut *wipes))
+        .unwrap_or_default();
+    for handle in handles {
+        while !handle.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if handle.is_finished() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Deletes sealed folders a previous run couldn't (a crash, or files still locked when it
+/// quit). Folders another running copy of the browser holds stay: Windows won't delete
+/// files in use, and the browser tries again next time.
+pub fn wipe_leftovers() {
+    let Ok(entries) = std::fs::read_dir(sealed_root()) else {
+        return;
+    };
+    let own = format!("-{}", std::process::id());
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() && !name.ends_with(&own) {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// Watches the clipboard while Bank mode is in use and empties it 30 seconds after a
+/// copy, when Bank mode closes or is left, and when the browser quits. Only on Windows
+/// for now; elsewhere the clipboard can't be watched and this does nothing.
+#[derive(Debug, Default)]
+pub struct ClipboardGuard {
+    /// The clipboard's sequence number when last looked at.
+    seen: Option<u32>,
+    /// Something was copied while Bank mode was showing; clear it at this time unless
+    /// something newer replaces it.
+    clear_at: Option<(Instant, u32)>,
+}
+
+/// How long a copy made in Bank mode stays on the clipboard.
+pub const CLIPBOARD_LIFETIME: Duration = Duration::from_secs(30);
+
+impl ClipboardGuard {
+    /// Starts watching (on entering Bank mode).
+    pub fn watch(&mut self) {
+        self.seen = platform::clipboard_sequence();
+    }
+
+    /// Looks for a new copy while Bank mode is showing, and clears an old one when due.
+    /// Returns when it next needs a look.
+    pub fn check(&mut self, bank_showing: bool) -> Option<Instant> {
+        let now = Instant::now();
+        let sequence = platform::clipboard_sequence();
+        if bank_showing && sequence.is_some() && sequence != self.seen {
+            self.seen = sequence;
+            if let Some(sequence) = sequence {
+                self.clear_at = Some((now + CLIPBOARD_LIFETIME, sequence));
+            }
+        }
+        if let Some((at, copied)) = self.clear_at
+            && now >= at
+        {
+            self.clear_at = None;
+            // Leave it if something else has been copied since.
+            if sequence == Some(copied) && platform::clear_clipboard() {
+                log::info!("cleared what was copied in Bank mode");
+            }
+        }
+        if bank_showing && sequence.is_some() {
+            Some(now + Duration::from_secs(1))
+        } else {
+            self.clear_at.map(|(at, _)| at)
+        }
+    }
+
+    /// Clears a copy made in Bank mode right away (leaving or closing Bank, quitting).
+    pub fn clear_now(&mut self) {
+        let sequence = platform::clipboard_sequence();
+        if let Some((_, copied)) = self.clear_at.take()
+            && sequence == Some(copied)
+            && platform::clear_clipboard()
+        {
+            log::info!("cleared what was copied in Bank mode");
+        }
+        self.seen = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules() -> Rules {
+        Rules {
+            bank_sites: SiteList::new(BANK_SITES),
+            distracting: SiteList::new(DISTRACTING_SITES),
+            focus_until: Cell::new(None),
+            focus_length: Duration::from_secs(60),
+        }
+    }
+
+    #[test]
+    fn bank_mode_opens_banks_and_its_own_pages_only() {
+        let rules = rules();
+        assert_eq!(rules.bank_check("https://netbanking.kotak.com/"), None);
+        assert_eq!(rules.bank_check("about:blank"), None);
+        assert_eq!(
+            rules.bank_check(crate::ui::new_tab_url_for(Mode::Bank).as_str()),
+            None
+        );
+        let reason = rules.bank_check("https://www.youtube.com/").unwrap();
+        assert!(reason.contains("www.youtube.com"));
+        assert!(rules.bank_check("data:text/html,hi").is_some());
+    }
+
+    #[test]
+    fn focus_blocks_distracting_sites_only_during_a_session() {
+        let rules = rules();
+        assert_eq!(rules.focus_check("https://www.youtube.com/"), None);
+        rules.start_focus();
+        assert!(rules.focus_minutes_left().is_some());
+        let reason = rules.focus_check("https://m.youtube.com/watch").unwrap();
+        assert!(reason.contains("1 more minute"));
+        assert_eq!(rules.focus_check("https://docs.rs/"), None);
+        rules.end_focus();
+        assert_eq!(rules.focus_check("https://www.youtube.com/"), None);
+    }
+
+    #[test]
+    fn only_sealed_modes_get_their_own_folder() {
+        let rules = Rc::new(rules());
+        for mode in Mode::ALL {
+            let setup = setup(mode, &rules);
+            assert_eq!(setup.profile.data_dir.is_some(), mode.sealed());
+            assert_eq!(setup.profile.in_private, mode.sealed());
+            if let Some(wipe) = &setup.wipe {
+                // Don't let the test's drop delete anything real.
+                assert!(
+                    wipe.0
+                        .ends_with(format!("{}-{}", mode.label(), std::process::id()))
+                );
+            }
+            std::mem::forget(setup.wipe);
+        }
+    }
+}

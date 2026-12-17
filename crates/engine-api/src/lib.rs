@@ -17,6 +17,10 @@ pub type SiteScript = Rc<dyn Fn(&str) -> Option<String>>;
 /// [`FilterHooks::collect_script`] returned.
 pub type GenericScript = Rc<dyn Fn(&str, &str) -> Option<String>>;
 
+/// Checks a page address before a tab goes there: `None` lets it through, `Some(reason)`
+/// stops it, and the engine reports [`EngineEvent::NavigationBlocked`] with the reason.
+pub type NavigationCheck = Rc<dyn Fn(&str) -> Option<String>>;
+
 /// How an engine asks the shell's ad blocker about a page. The shell builds these from its
 /// one blocker, so every engine shares the same lists.
 #[derive(Clone)]
@@ -89,6 +93,12 @@ pub enum EngineEvent {
     /// A page entered (`true`) or left (`false`) full screen, as a video player does. The
     /// shell should fill the window with the page, or put its interface back.
     Fullscreen(bool),
+    /// The shell's [`NavigationCheck`] stopped a tab from going to `url`.
+    NavigationBlocked {
+        tab: TabId,
+        url: String,
+        reason: String,
+    },
 }
 
 /// Browser keyboard shortcuts, in engine-neutral form. Engines whose pages take keys
@@ -109,6 +119,8 @@ pub enum Shortcut {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// Ctrl+Shift+N: switch to Private mode.
+    PrivateMode,
 }
 
 impl Shortcut {
@@ -134,6 +146,7 @@ impl Shortcut {
             _ if !ctrl || alt => return None,
             other => match other.to_ascii_lowercase().as_str() {
                 "t" if !shift => Self::NewTab,
+                "n" if shift => Self::PrivateMode,
                 "w" if !shift => Self::CloseTab,
                 "r" => Self::Reload,
                 "l" => Self::FocusAddress,
@@ -394,6 +407,11 @@ mod tests {
             Shortcut::for_key("0", true, false, false),
             Some(Shortcut::ZoomReset)
         );
+        assert_eq!(
+            Shortcut::for_key("N", true, false, true),
+            Some(Shortcut::PrivateMode)
+        );
+        assert_eq!(Shortcut::for_key("n", true, false, false), None);
         assert_eq!(
             Shortcut::for_key("a", true, false, false),
             None,

@@ -128,6 +128,31 @@ pub fn release_free_memory() {
     }
 }
 
+/// A number that changes every time anything is copied to the clipboard, by any program.
+/// `None` where the browser can't watch the clipboard (macOS and Linux for now).
+pub fn clipboard_sequence() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        windows_impl::clipboard_sequence()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Empties the clipboard. Returns whether it did.
+pub fn clear_clipboard() -> bool {
+    #[cfg(windows)]
+    {
+        windows_impl::clear_clipboard()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Where the browser keeps its profile and log: `%LOCALAPPDATA%\RustBrowser` on
 /// Windows, `~/Library/Application Support/RustBrowser` on macOS,
 /// `$XDG_DATA_HOME/rust-browser` (or `~/.local/share/rust-browser`) elsewhere.

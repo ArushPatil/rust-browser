@@ -15,6 +15,7 @@ mod chrome;
 #[cfg(any(windows, target_os = "macos"))]
 mod imp;
 mod keys;
+mod profile;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod stub;
 #[cfg(windows)]
@@ -24,6 +25,7 @@ mod win;
 pub use chrome::*;
 #[cfg(any(windows, target_os = "macos"))]
 pub use imp::*;
+pub use profile::{Profile, default_suspend_after};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use stub::*;
 

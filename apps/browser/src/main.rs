@@ -9,6 +9,7 @@
 
 mod address;
 mod app;
+mod modes;
 mod tabs;
 mod ui;
 

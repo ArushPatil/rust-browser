@@ -32,6 +32,20 @@ cargo run -p browser --release -- github.com   # opens an address or a search
 Middle-click a tab to close it; double-click the empty tab strip for a new tab. The
 right-click menu and downloads are WebView2's own. Searches go to DuckDuckGo.
 
+## Modes
+
+The switch at the right of the toolbar picks a mode. Each mode has its own tabs; the
+others stay open in the background (a dot on their button) until their last tab closes.
+
+| Mode | What it does |
+|---|---|
+| Everyday | the normal browser: ad and tracker blocking, tab sleep, extensions from `%LOCALAPPDATA%\RustBrowser\Extensions`, SmartScreen |
+| Focus | Everyday's sign-ins with its own tabs; blocks YouTube, Instagram, X, Reddit and the like for 50 minutes from entering; tabs sleep sooner; same-site tabs share a colour |
+| Bank | its own sealed WebView2 browser and folder, nothing kept on disk, no extensions or autofill, only banks and payment sites, copied text cleared after 30 seconds, folder deleted on close |
+| Private | a fresh sealed WebView2 browser each time, nothing kept on disk, folder deleted on close (Ctrl+Shift+N) |
+
+A site a mode won't open shows a notice with "Open in Everyday".
+
 ## Memory and CPU
 
 All tabs share one WebView2 browser process. A tab you leave is told to use little memory
@@ -47,6 +61,9 @@ unused; it reloads when picked. Closing a tab ends its renderer process. Details
 | `RUST_BROWSER_FILTER_LISTS` | download | comma-separated local filter lists to use instead |
 | `RUST_BROWSER_SUSPEND_SECONDS` | 120 | hidden tabs are suspended after this long |
 | `RUST_BROWSER_SLEEP_MINUTES` | 30 | unused tabs' pages close after this long; `0` never |
+| `RUST_BROWSER_BANK_SITES` | none | more sites Bank mode may open, comma-separated (each covers its subdomains) |
+| `RUST_BROWSER_FOCUS_BLOCK` | none | more sites Focus blocks, comma-separated |
+| `RUST_BROWSER_FOCUS_MINUTES` | 50 | how long a Focus session blocks them |
 | `RUST_LOG` | info | log detail; a Windows release build logs to `%LOCALAPPDATA%\RustBrowser\browser.log` |
 
 Ads and trackers are blocked with Brave's adblock-rust and the EasyList and EasyPrivacy
@@ -58,6 +75,7 @@ lists, which download on first run and every 4 days.
 apps/browser/          the browser (tabs, address bar; toolbar UI in src/ui/chrome.html)
 crates/content-filter/ ad and tracker blocking (Brave's adblock-rust)
 crates/engine-api/     the Engine trait and neutral types; no platform code
+crates/site-guard/     which sites a mode may open (Bank list, Focus list); pure Rust, tested
 crates/engine-system/  WebView2 / WKWebView via wry, plus the toolbar view (stubs on Linux)
 crates/platform/       OS-specific code: data folders, memory measurement
 spike-results/         step 1 measurements (Servo vs WebView2), kept for the record

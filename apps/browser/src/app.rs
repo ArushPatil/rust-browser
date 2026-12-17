@@ -1,8 +1,11 @@
-//! The window, the interface, the engine and the event loop.
+//! The window, the interface, the engines and the event loop.
 //!
 //! Layout: the interface webview (tab strip and toolbar) across the top; below it, the page
 //! area, where each tab is a system webview child view. Only the active tab's view is
 //! visible. A page in full screen gets the whole window and the interface hides.
+//!
+//! Each open mode (Everyday, Focus, Bank, Private) is a [`Space`]: an engine and its own
+//! tabs. One space shows at a time; the others are parked, hidden, until picked again.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -12,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use engine_api::{Bounds, Engine, EngineEvent, LoadState, Shortcut, Url};
-use engine_system::{ChromeView, SystemEngine};
+use engine_system::{ChromeView, SystemEngine, Waker};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, WindowEvent};
@@ -21,6 +24,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
+use crate::modes::{self, ClipboardGuard, Mode, Rules};
 use crate::tabs::{Tabs, zoom_step};
 use crate::{address, ui};
 
@@ -56,151 +60,48 @@ const MEMORY_LOG_EVERY: Duration = Duration::from_secs(300);
 const PRESSURE_LOAD: u32 = 85;
 const PRESSURE_IDLE: Duration = Duration::from_secs(120);
 
-/// How long a background tab stays open unused before its page is closed (it reopens
-/// when picked). Hidden tabs are suspended long before this, which already stops their
-/// CPU use; closing frees the rest of their memory. Set `RUST_BROWSER_SLEEP_MINUTES` to
-/// change it; 0 turns it off.
-fn sleep_after() -> Option<Duration> {
-    let minutes = std::env::var("RUST_BROWSER_SLEEP_MINUTES")
-        .ok()
-        .and_then(|text| text.trim().parse::<f64>().ok())
-        .unwrap_or(30.0);
-    (minutes > 0.0).then(|| Duration::from_secs_f64(minutes * 60.0))
-}
-
-struct Running {
-    /// The ad blocker.
-    filter: Rc<RefCell<content_filter::Filter>>,
-    // Field order matters: tabs share the interface's browser process, and both drop
-    // before the window they draw into.
+/// One open mode: its engine and its tabs.
+struct Space {
+    mode: Mode,
+    // Field order matters: the engine (and its WebView2 processes) goes before its folder
+    // is deleted.
     system: SystemEngine,
-    chrome: ChromeView,
-    main: Rc<Window>,
-    commands: Rc<RefCell<VecDeque<ui::Command>>>,
+    /// Held only to be dropped: deletes the mode's folder after the engine has gone.
+    _wipe: Option<modes::Wipe>,
     tabs: Tabs,
-    /// The last state sent to the interface, to send only changes.
-    shown: Option<ui::State>,
-    shown_title: String,
-    modifiers: ModifiersState,
     /// Tabs closed to save memory, by browser tab id.
     asleep: HashMap<u64, Asleep>,
     sleep_after: Option<Duration>,
-    next_tidy: Instant,
-    next_memory_log: Instant,
-    /// The window is minimized or fully covered, so nothing needs drawing.
-    occluded: bool,
-    /// A page is full screen: it fills the window and the interface is hidden.
-    fullscreen: bool,
 }
 
-impl Running {
-    fn chrome_height(&self) -> u32 {
-        if self.fullscreen {
-            return 0;
-        }
-        (ui::HEIGHT * self.main.scale_factor()).round() as u32
-    }
+/// Starts a mode's engine.
+fn new_space(
+    mode: Mode,
+    rules: &Rc<Rules>,
+    main: &Window,
+    page: Bounds,
+    waker: Waker,
+    chrome: &ChromeView,
+    filter: &Rc<RefCell<content_filter::Filter>>,
+) -> Result<Space> {
+    let setup = modes::setup(mode, rules);
+    let parent = main.window_handle()?.as_raw();
+    // SAFETY: the main window outlives every space: `Running` drops its spaces first.
+    let mut system = unsafe { SystemEngine::new(parent, page, waker, chrome, setup.profile) }
+        .map_err(|e| anyhow!("starting {} mode: {e}", mode.label()))?;
+    system.set_filter_hooks(filter_hooks(filter));
+    log::info!("{} mode opened", mode.label());
+    Ok(Space {
+        mode,
+        system,
+        _wipe: setup.wipe,
+        tabs: Tabs::default(),
+        asleep: HashMap::new(),
+        sleep_after: setup.sleep_after,
+    })
+}
 
-    fn page_bounds(&self) -> Bounds {
-        let size = self.main.inner_size();
-        let top = self.chrome_height().min(size.height);
-        Bounds {
-            x: 0,
-            y: top as i32,
-            width: size.width,
-            height: size.height - top,
-        }
-    }
-
-    fn relayout(&mut self) {
-        let size = self.main.inner_size();
-        self.chrome.set_bounds(Bounds {
-            x: 0,
-            y: 0,
-            width: size.width,
-            height: self.chrome_height().min(size.height),
-        });
-        let page = self.page_bounds();
-        self.system.set_bounds(page);
-    }
-
-    /// Gives the whole window to the page (a video in full screen), or puts the interface
-    /// back.
-    fn set_fullscreen(&mut self, on: bool) {
-        if on == self.fullscreen {
-            return;
-        }
-        self.fullscreen = on;
-        self.main
-            .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
-        self.chrome.set_visible(!on);
-        self.relayout();
-        if !on {
-            // The interface was hidden; it may have missed changes.
-            self.shown = None;
-        }
-    }
-
-    fn pump(&mut self) {
-        self.system.pump();
-        for event in self.system.take_events() {
-            match event {
-                EngineEvent::TabOpenedByPage(engine_tab) => {
-                    self.set_fullscreen(false);
-                    self.tabs.add(engine_tab, true);
-                    self.show_active(Focus::Page);
-                }
-                EngineEvent::TabClosedByPage(engine_tab) => {
-                    if let Some(id) = self.tabs.find(engine_tab) {
-                        self.tabs.remove(id);
-                        if self.tabs.is_empty() {
-                            self.open_new_tab(None);
-                        } else {
-                            self.show_active(Focus::Page);
-                        }
-                    }
-                }
-                EngineEvent::Shortcut(shortcut) => self
-                    .commands
-                    .borrow_mut()
-                    .push_back(ui::Command::for_shortcut(shortcut)),
-                EngineEvent::Fullscreen(on) => self.set_fullscreen(on),
-            }
-        }
-    }
-
-    /// Shows the active tab, waking it first if it was asleep, then puts keyboard focus
-    /// where `focus` says.
-    fn show_active(&mut self, focus: Focus) {
-        let Some(mut tab) = self.tabs.active().copied() else {
-            return;
-        };
-        if tab.asleep {
-            self.wake(tab.id);
-            match self.tabs.get(tab.id).copied() {
-                Some(woken) if !woken.asleep => tab = woken,
-                _ => return,
-            }
-        }
-        if let Err(error) = self.system.activate(tab.engine_tab) {
-            log::warn!("activating tab {}: {error}", tab.id);
-        }
-        match focus {
-            Focus::EmptyAddress => self.focus_address(true),
-            Focus::Page => self.focus_page(),
-        }
-    }
-
-    fn focus_address(&mut self, empty: bool) {
-        self.chrome.focus();
-        self.chrome
-            .run_script(&format!("window.ui && window.ui.focusAddress({empty});"));
-    }
-
-    fn focus_page(&mut self) {
-        self.system.focus();
-    }
-
+impl Space {
     /// Sends a tab's zoom to the engine, if it isn't 100%.
     fn apply_zoom(&mut self, id: u64) {
         let Some(tab) = self.tabs.get(id).copied() else {
@@ -214,25 +115,6 @@ impl Running {
             .set_zoom(tab.engine_tab, f64::from(tab.zoom) / 100.0)
         {
             log::warn!("zooming tab {id}: {error}");
-        }
-    }
-
-    /// Zooms the active tab in, out (`Some(true)`, `Some(false)`) or back to 100% (`None`).
-    fn zoom(&mut self, direction: Option<bool>) {
-        let Some(tab) = self.tabs.active().copied() else {
-            return;
-        };
-        let zoom = direction.map_or(100, |zoom_in| zoom_step(tab.zoom, zoom_in));
-        match self
-            .system
-            .set_zoom(tab.engine_tab, f64::from(zoom) / 100.0)
-        {
-            Ok(()) => {
-                if let Some(tab) = self.tabs.get_mut(tab.id) {
-                    tab.zoom = zoom;
-                }
-            }
-            Err(error) => log::warn!("zooming tab {}: {error}", tab.id),
         }
     }
 
@@ -328,6 +210,196 @@ impl Running {
         }
     }
 
+    /// Lets a hidden space's engine work, and keeps its tab list in step with tabs its
+    /// pages opened or closed meanwhile.
+    fn pump_parked(&mut self) {
+        self.system.pump();
+        for event in self.system.take_events() {
+            match event {
+                EngineEvent::TabOpenedByPage(engine_tab) => {
+                    self.tabs.add(engine_tab, true);
+                }
+                EngineEvent::TabClosedByPage(engine_tab) => {
+                    if let Some(id) = self.tabs.find(engine_tab) {
+                        self.tabs.remove(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+struct Running {
+    /// The ad blocker.
+    filter: Rc<RefCell<content_filter::Filter>>,
+    rules: Rc<Rules>,
+    clipboard: ClipboardGuard,
+    // Field order matters: tabs share the interface's browser process, and both drop
+    // before the window they draw into.
+    /// The mode showing.
+    space: Space,
+    /// Other open modes, hidden.
+    parked: Vec<Space>,
+    chrome: ChromeView,
+    main: Rc<Window>,
+    waker: Waker,
+    commands: Rc<RefCell<VecDeque<ui::Command>>>,
+    /// The last state sent to the interface, to send only changes.
+    shown: Option<ui::State>,
+    shown_title: String,
+    modifiers: ModifiersState,
+    notice: Option<ui::Notice>,
+    next_tidy: Instant,
+    next_memory_log: Instant,
+    /// The window is minimized or fully covered, so nothing needs drawing.
+    occluded: bool,
+    /// A page is full screen: it fills the window and the interface is hidden.
+    fullscreen: bool,
+}
+
+impl Running {
+    fn chrome_height(&self) -> u32 {
+        if self.fullscreen {
+            return 0;
+        }
+        (ui::HEIGHT * self.main.scale_factor()).round() as u32
+    }
+
+    fn page_bounds(&self) -> Bounds {
+        let size = self.main.inner_size();
+        let top = self.chrome_height().min(size.height);
+        Bounds {
+            x: 0,
+            y: top as i32,
+            width: size.width,
+            height: size.height - top,
+        }
+    }
+
+    fn relayout(&mut self) {
+        let size = self.main.inner_size();
+        self.chrome.set_bounds(Bounds {
+            x: 0,
+            y: 0,
+            width: size.width,
+            height: self.chrome_height().min(size.height),
+        });
+        let page = self.page_bounds();
+        self.space.system.set_bounds(page);
+        for space in &mut self.parked {
+            space.system.set_bounds(page);
+        }
+    }
+
+    /// Gives the whole window to the page (a video in full screen), or puts the interface
+    /// back.
+    fn set_fullscreen(&mut self, on: bool) {
+        if on == self.fullscreen {
+            return;
+        }
+        self.fullscreen = on;
+        self.main
+            .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        self.chrome.set_visible(!on);
+        self.relayout();
+        if !on {
+            // The interface was hidden; it may have missed changes.
+            self.shown = None;
+        }
+    }
+
+    fn pump(&mut self) {
+        for space in &mut self.parked {
+            space.pump_parked();
+        }
+        self.space.system.pump();
+        for event in self.space.system.take_events() {
+            match event {
+                EngineEvent::TabOpenedByPage(engine_tab) => {
+                    self.set_fullscreen(false);
+                    self.space.tabs.add(engine_tab, true);
+                    self.show_active(Focus::Page);
+                }
+                EngineEvent::TabClosedByPage(engine_tab) => {
+                    if let Some(id) = self.space.tabs.find(engine_tab) {
+                        self.space.tabs.remove(id);
+                        if self.space.tabs.is_empty() {
+                            if !self.close_space() {
+                                self.open_new_tab(None);
+                            }
+                        } else {
+                            self.show_active(Focus::Page);
+                        }
+                    }
+                }
+                EngineEvent::Shortcut(shortcut) => self
+                    .commands
+                    .borrow_mut()
+                    .push_back(ui::Command::for_shortcut(shortcut)),
+                EngineEvent::Fullscreen(on) => self.set_fullscreen(on),
+                EngineEvent::NavigationBlocked { url, reason, .. } => {
+                    let url = (self.space.mode != Mode::Everyday
+                        && (url.starts_with("https://") || url.starts_with("http://")))
+                    .then_some(url);
+                    self.notice = Some(ui::Notice { text: reason, url });
+                }
+            }
+        }
+    }
+
+    /// Shows the active tab, waking it first if it was asleep, then puts keyboard focus
+    /// where `focus` says.
+    fn show_active(&mut self, focus: Focus) {
+        let Some(mut tab) = self.space.tabs.active().copied() else {
+            return;
+        };
+        if tab.asleep {
+            self.space.wake(tab.id);
+            match self.space.tabs.get(tab.id).copied() {
+                Some(woken) if !woken.asleep => tab = woken,
+                _ => return,
+            }
+        }
+        if let Err(error) = self.space.system.activate(tab.engine_tab) {
+            log::warn!("activating tab {}: {error}", tab.id);
+        }
+        match focus {
+            Focus::EmptyAddress => self.focus_address(true),
+            Focus::Page => self.focus_page(),
+        }
+    }
+
+    fn focus_address(&mut self, empty: bool) {
+        self.chrome.focus();
+        self.chrome
+            .run_script(&format!("window.ui && window.ui.focusAddress({empty});"));
+    }
+
+    fn focus_page(&mut self) {
+        self.space.system.focus();
+    }
+
+    /// Zooms the active tab in, out (`Some(true)`, `Some(false)`) or back to 100% (`None`).
+    fn zoom(&mut self, direction: Option<bool>) {
+        let Some(tab) = self.space.tabs.active().copied() else {
+            return;
+        };
+        let zoom = direction.map_or(100, |zoom_in| zoom_step(tab.zoom, zoom_in));
+        match self
+            .space
+            .system
+            .set_zoom(tab.engine_tab, f64::from(zoom) / 100.0)
+        {
+            Ok(()) => {
+                if let Some(tab) = self.space.tabs.get_mut(tab.id) {
+                    tab.zoom = zoom;
+                }
+            }
+            Err(error) => log::warn!("zooming tab {}: {error}", tab.id),
+        }
+    }
+
     /// Writes the browser's total memory (this process and its WebView2 processes) to
     /// the log, so a long session can be checked afterwards.
     fn log_memory(&self) {
@@ -337,8 +409,8 @@ impl Running {
                 platform::mib(snapshot.total_private_bytes),
                 platform::mib(snapshot.total_working_set_bytes),
                 snapshot.processes.len(),
-                self.tabs.iter().count(),
-                self.asleep.len(),
+                self.space.tabs.iter().count(),
+                self.space.asleep.len(),
             ),
             Err(error) => log::debug!("measuring memory: {error}"),
         }
@@ -347,12 +419,12 @@ impl Running {
     fn open_new_tab(&mut self, url: Option<Url>) {
         let (url, focus) = match url {
             Some(url) => (url, Focus::Page),
-            None => (ui::new_tab_url(), Focus::EmptyAddress),
+            None => (ui::new_tab_url_for(self.space.mode), Focus::EmptyAddress),
         };
         self.set_fullscreen(false);
-        match self.system.open_tab(&url) {
+        match self.space.system.open_tab(&url) {
             Ok(engine_tab) => {
-                self.tabs.add(engine_tab, false);
+                self.space.tabs.add(engine_tab, false);
                 self.show_active(focus);
             }
             Err(error) => log::error!("opening {url}: {error}"),
@@ -361,36 +433,125 @@ impl Running {
 
     /// Closes a tab. Returns false when it was the last one, so the window should close.
     fn close_tab(&mut self, id: u64) -> bool {
-        let Some(tab) = self.tabs.remove(id) else {
+        let Some(tab) = self.space.tabs.remove(id) else {
             return true;
         };
         if tab.asleep {
-            self.asleep.remove(&id);
-        } else if let Err(error) = self.system.close_tab(tab.engine_tab) {
+            self.space.asleep.remove(&id);
+        } else if let Err(error) = self.space.system.close_tab(tab.engine_tab) {
             log::warn!("closing tab {id}: {error}");
         }
-        if self.tabs.is_empty() {
-            return false;
+        if self.space.tabs.is_empty() {
+            // The last tab of a mode other than Everyday closes the mode; the last
+            // Everyday tab closes the window.
+            return self.close_space();
         }
         self.set_fullscreen(false);
         self.show_active(Focus::Page);
         true
     }
 
+    /// Hides the space showing, before another takes its place.
+    fn leave_space(&mut self) {
+        self.set_fullscreen(false);
+        self.space.system.set_visible(false);
+        if self.space.mode == Mode::Bank {
+            self.clipboard.clear_now();
+        }
+        self.notice = None;
+    }
+
+    /// Shows the space that just took the window.
+    fn enter_space(&mut self) {
+        let page = self.page_bounds();
+        self.space.system.set_bounds(page);
+        self.space.system.set_visible(!self.occluded);
+        match self.space.mode {
+            Mode::Bank => self.clipboard.watch(),
+            Mode::Focus => self.rules.start_focus(),
+            _ => {}
+        }
+        if self.space.tabs.is_empty() {
+            self.open_new_tab(None);
+        } else {
+            self.show_active(Focus::Page);
+        }
+        self.shown = None;
+    }
+
+    /// Shows another mode, opening it if it isn't open.
+    fn switch_mode(&mut self, mode: Mode) {
+        if mode == self.space.mode {
+            return;
+        }
+        let next = match self.parked.iter().position(|space| space.mode == mode) {
+            Some(index) => self.parked.remove(index),
+            None => match new_space(
+                mode,
+                &self.rules,
+                &self.main,
+                self.page_bounds(),
+                self.waker.clone(),
+                &self.chrome,
+                &self.filter,
+            ) {
+                Ok(space) => space,
+                Err(error) => {
+                    log::error!("{error:#}");
+                    self.notice = Some(ui::Notice {
+                        text: format!("{} mode couldn't open: {error}", mode.label()),
+                        url: None,
+                    });
+                    return;
+                }
+            },
+        };
+        self.leave_space();
+        let left = std::mem::replace(&mut self.space, next);
+        self.parked.push(left);
+        self.enter_space();
+    }
+
+    /// Closes the mode showing (its last tab closed) and goes back to Everyday. Returns
+    /// false when the mode showing is Everyday, which the browser doesn't close.
+    fn close_space(&mut self) -> bool {
+        if self.space.mode == Mode::Everyday {
+            return false;
+        }
+        let Some(index) = self
+            .parked
+            .iter()
+            .position(|space| space.mode == Mode::Everyday)
+        else {
+            return false;
+        };
+        self.leave_space();
+        let everyday = self.parked.remove(index);
+        let closed = std::mem::replace(&mut self.space, everyday);
+        log::info!("{} mode closed", closed.mode.label());
+        // The engine closes, then its folder (if any) is deleted.
+        drop(closed);
+        platform::release_free_memory();
+        self.enter_space();
+        true
+    }
+
     fn navigate(&mut self, text: &str) {
+        self.notice = None;
         let url = address::parse(text);
-        let Some(tab) = self.tabs.active().copied() else {
+        let Some(tab) = self.space.tabs.active().copied() else {
             self.open_new_tab(Some(url));
             return;
         };
-        if let Err(error) = self.system.navigate(tab.engine_tab, &url) {
+        if let Err(error) = self.space.system.navigate(tab.engine_tab, &url) {
             log::error!("loading {url}: {error}");
         }
         self.focus_page();
     }
 
     fn activate(&mut self, id: u64) {
-        if self.tabs.set_active(id) {
+        if self.space.tabs.set_active(id) {
+            self.notice = None;
             self.set_fullscreen(false);
             self.show_active(Focus::Page);
         }
@@ -399,7 +560,7 @@ impl Running {
     /// Carries out one interface command. Returns false when the window should close.
     fn run(&mut self, command: ui::Command) -> bool {
         use ui::Command as C;
-        let active = self.tabs.active().copied();
+        let active = self.space.tabs.active().copied();
         match command {
             C::Ready => self.shown = None,
             C::Navigate { text } => self.navigate(&text),
@@ -412,9 +573,9 @@ impl Running {
             C::Activate { id } => self.activate(id),
             C::ActivateIndex { index } => {
                 let id = if index >= 8 {
-                    self.tabs.last()
+                    self.space.tabs.last()
                 } else {
-                    self.tabs.at(index)
+                    self.space.tabs.at(index)
                 };
                 if let Some(id) = id {
                     self.activate(id);
@@ -422,16 +583,16 @@ impl Running {
             }
             C::NextTab | C::PrevTab => {
                 let step = if command == C::NextTab { 1 } else { -1 };
-                if let Some(id) = self.tabs.neighbour(step) {
+                if let Some(id) = self.space.tabs.neighbour(step) {
                     self.activate(id);
                 }
             }
             C::Back | C::Forward | C::Reload => {
                 if let Some(tab) = active {
                     let result = match command {
-                        C::Back => self.system.go_back(tab.engine_tab),
-                        C::Forward => self.system.go_forward(tab.engine_tab),
-                        _ => self.system.reload(tab.engine_tab),
+                        C::Back => self.space.system.go_back(tab.engine_tab),
+                        C::Forward => self.space.system.go_forward(tab.engine_tab),
+                        _ => self.space.system.reload(tab.engine_tab),
                     };
                     if let Err(error) = result {
                         log::warn!("{command:?}: {error}");
@@ -443,24 +604,44 @@ impl Running {
             C::ZoomIn => self.zoom(Some(true)),
             C::ZoomOut => self.zoom(Some(false)),
             C::ZoomReset => self.zoom(None),
+            C::SwitchMode { mode } => self.switch_mode(mode),
+            C::OpenInEveryday { url } => {
+                let url = Url::parse(&url)
+                    .ok()
+                    .filter(|url| matches!(url.scheme(), "http" | "https"));
+                if let Some(url) = url {
+                    self.switch_mode(Mode::Everyday);
+                    if self.space.mode == Mode::Everyday {
+                        self.open_new_tab(Some(url));
+                    }
+                }
+            }
+            C::DismissNotice => self.notice = None,
+            C::EndFocus => self.rules.end_focus(),
+            C::StartFocus => self.rules.start_focus(),
         }
         true
     }
 
     /// Sends the interface the current state if it changed, and updates the window title.
     fn sync_interface(&mut self) {
-        let active = self.tabs.active().copied();
+        let active = self.space.tabs.active().copied();
         let mut views = Vec::new();
         let mut active_info = None;
-        for tab in self.tabs.iter().copied().collect::<Vec<_>>() {
-            let info = match self.asleep.get(&tab.id) {
+        let mut sites = Vec::new();
+        for tab in self.space.tabs.iter().copied().collect::<Vec<_>>() {
+            let info = match self.space.asleep.get(&tab.id) {
                 Some(asleep) => engine_api::TabInfo {
                     url: Some(asleep.url.to_string()),
                     title: Some(asleep.title.clone()),
                     favicon: asleep.favicon.clone(),
                     ..Default::default()
                 },
-                None => self.system.tab_info(tab.engine_tab).unwrap_or_default(),
+                None => self
+                    .space
+                    .system
+                    .tab_info(tab.engine_tab)
+                    .unwrap_or_default(),
             };
             let url = info.url.clone().unwrap_or_default();
             let title = match (&info.crashed, info.title.as_deref()) {
@@ -473,6 +654,7 @@ impl Running {
                     .unwrap_or(url.clone()),
             };
             let is_active = Some(tab.id) == active.map(|t| t.id);
+            sites.push(site_key(&url));
             views.push(ui::TabView {
                 id: tab.id,
                 title,
@@ -481,9 +663,15 @@ impl Running {
                 crashed: info.crashed.is_some(),
                 favicon: info.favicon.clone(),
                 asleep: tab.asleep,
+                group: None,
             });
             if is_active {
                 active_info = Some((tab, info));
+            }
+        }
+        if self.space.mode == Mode::Focus {
+            for (view, group) in views.iter_mut().zip(site_groups(&sites)) {
+                view.group = group;
             }
         }
         let (active_id, zoom) = match &active_info {
@@ -495,11 +683,21 @@ impl Running {
             .url
             .filter(|url| !ui::is_new_tab(url))
             .unwrap_or_default();
+        let mode = match self.space.mode {
+            Mode::Everyday => String::new(),
+            other => format!(" - {}", other.label()),
+        };
         let window_title = views
             .iter()
             .find(|view| view.active)
-            .map(|view| format!("{} - {APP_NAME}", view.title))
-            .unwrap_or_else(|| APP_NAME.to_owned());
+            .map(|view| format!("{}{mode} - {APP_NAME}", view.title))
+            .unwrap_or_else(|| format!("{APP_NAME}{mode}"));
+        let open_modes = Mode::ALL
+            .into_iter()
+            .filter(|mode| {
+                *mode == self.space.mode || self.parked.iter().any(|space| space.mode == *mode)
+            })
+            .collect();
         let state = ui::State {
             tabs: views,
             address,
@@ -508,6 +706,12 @@ impl Running {
             loading: is_loading(info.load),
             active_id,
             zoom,
+            mode: self.space.mode,
+            open_modes,
+            notice: self.notice.clone(),
+            focus_minutes: (self.space.mode == Mode::Focus)
+                .then(|| self.rules.focus_minutes_left())
+                .flatten(),
         };
         // Nothing to draw while the interface is hidden; it gets the state when it's back.
         if !self.fullscreen && self.shown.as_ref() != Some(&state) {
@@ -541,8 +745,54 @@ impl Running {
     }
 }
 
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Nothing copied in Bank mode outlives the browser.
+        self.clipboard.clear_now();
+    }
+}
+
 fn is_loading(load: Option<LoadState>) -> bool {
     matches!(load, Some(LoadState::Started | LoadState::HeadParsed))
+}
+
+/// The site a tab is on, for grouping: the host without `www.`, cut to its last two
+/// labels (three for addresses like `example.co.in`). Empty for pages with no host.
+fn site_key(url: &str) -> String {
+    let Some(host) = site_guard::host_of(url) else {
+        return String::new();
+    };
+    let labels: Vec<&str> = host.split('.').collect();
+    let keep = match labels.as_slice() {
+        [.., second, last]
+            if last.len() == 2
+                && matches!(*second, "co" | "com" | "org" | "net" | "gov" | "ac" | "edu") =>
+        {
+            3
+        }
+        _ => 2,
+    };
+    labels[labels.len().saturating_sub(keep)..].join(".")
+}
+
+/// A colour for each tab whose site has two or more tabs open, so they read as a group;
+/// sites with one tab get none.
+fn site_groups(sites: &[String]) -> Vec<Option<u8>> {
+    let mut colours: Vec<(&str, u8)> = Vec::new();
+    sites
+        .iter()
+        .map(|site| {
+            if site.is_empty() || sites.iter().filter(|other| *other == site).count() < 2 {
+                return None;
+            }
+            if let Some((_, colour)) = colours.iter().find(|(known, _)| *known == site) {
+                return Some(*colour);
+            }
+            let colour = (colours.len() % 6) as u8;
+            colours.push((site, colour));
+            Some(colour)
+        })
+        .collect()
 }
 
 pub struct App {
@@ -562,8 +812,11 @@ impl App {
         }
     }
 
-    /// Called after the event loop ends. Reports a startup error, if any.
-    pub fn finish(self) -> Result<()> {
+    /// Called after the event loop ends. Closes every mode, waits a little for sealed
+    /// folders to be deleted, and reports a startup error, if any.
+    pub fn finish(mut self) -> Result<()> {
+        drop(self.running.take());
+        modes::finish_wipes(Duration::from_secs(10));
         match self.error {
             Some(error) => Err(error),
             None => Ok(()),
@@ -623,26 +876,34 @@ impl App {
         }
         .map_err(|e| anyhow!("starting the interface: {e}"))?;
 
-        // SAFETY: the main window outlives the engine: `Running` drops the engine first.
-        let mut system = unsafe { SystemEngine::new(parent, page, self.waker(), &chrome) }
-            .map_err(|e| anyhow!("starting the system webview: {e}"))?;
-
+        modes::wipe_leftovers();
+        let rules = Rules::load();
         let filter = Rc::new(RefCell::new(content_filter::Filter::load()));
-        system.set_filter_hooks(filter_hooks(&filter));
+        let everyday = new_space(
+            Mode::Everyday,
+            &rules,
+            &main,
+            page,
+            self.waker(),
+            &chrome,
+            &filter,
+        )?;
 
         let now = Instant::now();
         let mut running = Running {
             filter,
-            system,
+            rules,
+            clipboard: ClipboardGuard::default(),
+            space: everyday,
+            parked: Vec::new(),
             chrome,
             main,
+            waker: self.waker(),
             commands,
-            tabs: Tabs::default(),
             shown: None,
             shown_title: String::new(),
             modifiers: ModifiersState::empty(),
-            asleep: HashMap::new(),
-            sleep_after: sleep_after(),
+            notice: None,
             next_tidy: now + TIDY_EVERY,
             next_memory_log: now + Duration::from_secs(30),
             occluded: false,
@@ -695,7 +956,20 @@ impl ApplicationHandler<UserEvent> for App {
         let now = Instant::now();
         if now >= running.next_tidy {
             running.next_tidy = now + TIDY_EVERY;
-            running.tidy();
+            running.space.tidy();
+            for space in &mut running.parked {
+                space.tidy();
+            }
+            running.sync_interface();
+        }
+        let bank = running.space.mode == Mode::Bank;
+        let clipboard = running.clipboard.check(bank);
+        // The toolbar shows Focus minutes left; refresh it as each minute passes.
+        let focus = (running.space.mode == Mode::Focus)
+            .then(|| running.rules.focus_left())
+            .flatten()
+            .map(|left| now + Duration::from_millis(left.as_millis() as u64 % 60_000 + 50));
+        if focus.is_some() {
             running.sync_interface();
         }
         if now >= running.next_memory_log {
@@ -703,7 +977,10 @@ impl ApplicationHandler<UserEvent> for App {
             running.log_memory();
         }
         running.filter.borrow_mut().update();
-        let wake = running.next_tidy.min(running.next_memory_log);
+        let wake = [clipboard, focus]
+            .into_iter()
+            .flatten()
+            .fold(running.next_tidy.min(running.next_memory_log), Instant::min);
         event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
     }
 
@@ -728,7 +1005,7 @@ impl ApplicationHandler<UserEvent> for App {
             // slows their timers, as it does for background tabs.
             WindowEvent::Occluded(occluded) if occluded != running.occluded => {
                 running.occluded = occluded;
-                running.system.set_visible(!occluded);
+                running.space.system.set_visible(!occluded);
             }
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -762,5 +1039,25 @@ fn filter_hooks(filter: &Rc<RefCell<content_filter::Filter>>) -> engine_api::Fil
         generic_script: Rc::new(move |page, collected| {
             content_filter::style_script(&generic.borrow().class_id_selectors(page, collected))
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sites_group_by_domain() {
+        assert_eq!(site_key("https://mail.google.com/x"), "google.com");
+        assert_eq!(site_key("https://www.hdfcbank.co.in/"), "hdfcbank.co.in");
+        assert_eq!(site_key("about:blank"), "");
+        let sites: Vec<String> = ["a.com", "b.com", "a.com", "", "c.com", "b.com"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            site_groups(&sites),
+            vec![Some(0), Some(1), Some(0), None, None, Some(1)]
+        );
     }
 }

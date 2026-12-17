@@ -1,7 +1,63 @@
 # NEXT
 
-Last updated: 2026-12-17 (UTC), round 4 on branch `browser-ui`: Servo removed, the browser
-now runs only on the system webview (Edge's WebView2 on Windows, WebKit on macOS).
+Last updated: 2026-12-17 (UTC), round 5 stage 1 on branch `browser-ui`: four browsing
+modes (Everyday, Focus, Bank, Private). Round 4 removed Servo; the browser runs only on
+the system webview (Edge's WebView2 on Windows, WebKit on macOS).
+
+## Round 5 plan (agreed 2026-12-17)
+
+1. Mode switch with four modes, Bank sealed. **Done (stage 1, below).**
+2. Rust traffic check: lookalike and punycode domains, block downgrades to http, Bank's
+   allowed list everywhere a Bank page can go.
+3. Bank mode on Windows: hidden from screen capture (SetWindowDisplayAffinity) and
+   unlocked with Windows Hello.
+4. Signed local activity log in Bank mode; one policy file for every mode's rules.
+5. Later, not started: the admin server (web console and log collection, run by the bank).
+
+## Stage 1: modes
+
+Each mode is a "space" in `apps/browser/src/app.rs`: its own engine and tab list. One shows;
+the others are hidden and keep running (their pages can still open or close tabs). The
+last tab of Focus, Bank or Private closes that mode and goes back to Everyday; the last
+Everyday tab closes the window.
+
+- **Everyday**: the interface's WebView2 environment and profile
+  (`%LOCALAPPDATA%\RustBrowser\WebView2`). Ad blocking, tab sleep (2 min suspend, 30 min
+  close), SmartScreen, password saving, and extensions: each unpacked extension folder in
+  `%LOCALAPPDATA%\RustBrowser\Extensions` is loaded at start (WebView2's
+  AddBrowserExtension; a broken one is logged and skipped).
+- **Focus**: shares Everyday's environment and profile on purpose, so you stay signed in
+  to work sites, but has its own tabs. Entering Focus starts a 50 minute session
+  (`RUST_BROWSER_FOCUS_MINUTES`) that blocks `site_guard::DISTRACTING_SITES` plus
+  `RUST_BROWSER_FOCUS_BLOCK`; the toolbar shows minutes left with End/Start. Tabs suspend
+  after 30 s and close after 10 min unused. Tabs on the same site get the same colour bar.
+  Note: this is the one mode without separate storage; say if Focus should be sealed too.
+- **Bank**: its own WebView2 environment in `%LOCALAPPDATA%\RustBrowser\Sealed\Bank-<pid>`,
+  InPrivate (cookies and storage in memory only), no extensions, no password saving or
+  autofill, no SmartScreen (the allowed list does that job, and bank addresses don't go to
+  Microsoft), background networking off, no tab suspend or close. Only
+  `site_guard::BANK_SITES` (every `*.bank.in`, the big Indian banks, NPCI, Razorpay, Paytm,
+  PhonePe, BillDesk, PayU, CCAvenue, Cashfree, PayPal, Stripe, Visa, Mastercard, the
+  income tax site) plus `RUST_BROWSER_BANK_SITES` open as pages; anything else is stopped
+  before it loads and the toolbar offers "Open in Everyday". Only top-level pages are
+  checked, so 3-D Secure frames inside a bank page still work (stage 2 adds more). On
+  Windows, anything copied while Bank shows is cleared after 30 s, on leaving Bank and on
+  quitting (if nothing newer was copied). The folder is deleted when Bank closes; anything
+  left (a crash) goes at next start.
+- **Private**: like Bank's sealing (own environment in `Sealed\Private-<pid>`, InPrivate,
+  deleted on close) but any site, SmartScreen on. Ctrl+Shift+N.
+- Ad and tracker blocking runs in every mode.
+- macOS: modes work, but Bank and Private use WebKit's non-persistent data store instead
+  of a separate folder, the clipboard isn't cleared yet, and the site check there may also
+  see frames.
+
+### Edge diagnostic data
+
+Every mode starts WebView2 with `--disable-domain-reliability --no-pings`; Bank and Private
+add `--disable-background-networking`. What still goes to Microsoft: Windows diagnostic
+data at the level set in Windows (WebView2 has no switch of its own; a bank can set it
+with the `DiagnosticData` group policy), WebView2 runtime updates through Edge Update, and
+SmartScreen address checks in Everyday, Focus and Private.
 
 ## Why Servo is gone
 
@@ -62,7 +118,19 @@ they are in git history (commit 71aedab and earlier) if ever needed.
   the whole workspace. CI builds and tests on real Windows and macOS.
 - Not run yet on a real Windows desktop. Nothing in this round has been seen on screen.
 
-## What to test on Windows
+## What to test on Windows (round 5 stage 1 first)
+
+1. The mode switch: Focus, Bank, Private each open with their own new tab page; the
+   Everyday tabs are still there when you switch back.
+2. Bank: type youtube.com (stopped, notice, "Open in Everyday" works); open a bank from the
+   page; copy text, wait 30 s, paste elsewhere (empty). Close Bank's last tab, then check
+   `%LOCALAPPDATA%\RustBrowser\Sealed` is empty after a few seconds.
+3. Private: sign in somewhere, close Private, open it again: signed out.
+4. Focus: youtube.com is stopped; End lets it through; two tabs of one site share a colour.
+5. Put an unpacked extension (a folder with manifest.json) in
+   `%LOCALAPPDATA%\RustBrowser\Extensions` and restart: it works in Everyday, not in Bank.
+
+## What to test on Windows (round 4)
 
 1. Download `browser-windows` from the latest Actions run on `browser-ui` and run
    `browser.exe`.

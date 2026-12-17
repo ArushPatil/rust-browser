@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::modes::Mode;
+
 /// The interface page, built into the binary.
 pub const HTML: &str = include_str!("ui/chrome.html");
 
@@ -42,6 +44,20 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// Switch to another mode, opening it if it isn't open.
+    SwitchMode {
+        mode: Mode,
+    },
+    /// Open an address a mode wouldn't open in Everyday instead.
+    OpenInEveryday {
+        url: String,
+    },
+    /// Hide the notice under the toolbar.
+    DismissNotice,
+    /// Stop blocking distracting sites in Focus before the time is up.
+    EndFocus,
+    /// Start a new Focus session.
+    StartFocus,
 }
 
 impl Command {
@@ -63,6 +79,9 @@ impl Command {
             S::ZoomIn => Self::ZoomIn,
             S::ZoomOut => Self::ZoomOut,
             S::ZoomReset => Self::ZoomReset,
+            S::PrivateMode => Self::SwitchMode {
+                mode: Mode::Private,
+            },
         }
     }
 
@@ -89,6 +108,16 @@ pub struct TabView {
     pub favicon: Option<String>,
     /// Closed to save memory; it reopens when someone picks it.
     pub asleep: bool,
+    /// In Focus mode, tabs on the same site share a colour (0 to 5); `None` for none.
+    pub group: Option<u8>,
+}
+
+/// A message under the toolbar, such as a site a mode wouldn't open.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Notice {
+    pub text: String,
+    /// The address that was stopped, offered for opening in Everyday.
+    pub url: Option<String>,
 }
 
 /// Everything the interface shows. Sent whole whenever any of it changes.
@@ -105,6 +134,13 @@ pub struct State {
     pub active_id: u64,
     /// The active tab's zoom in percent; 100 hides the zoom button.
     pub zoom: u32,
+    /// The mode showing.
+    pub mode: Mode,
+    /// Modes with tabs open, for the dots on the mode switch.
+    pub open_modes: Vec<Mode>,
+    pub notice: Option<Notice>,
+    /// Minutes left in the Focus session, shown in Focus mode.
+    pub focus_minutes: Option<u32>,
 }
 
 impl State {
@@ -115,10 +151,29 @@ impl State {
     }
 }
 
-/// The page a new tab opens on: a search box. A `data:` URL so it needs no files.
+/// The page a new tab opens on in Everyday: a search box. A `data:` URL so it needs no
+/// files.
+#[cfg(test)]
 pub fn new_tab_url() -> engine_api::Url {
+    new_tab_url_for(Mode::Everyday)
+}
+
+/// The page a new tab opens on in a mode: a search box, or in Bank mode a few bank links.
+pub fn new_tab_url_for(mode: Mode) -> engine_api::Url {
+    let html = match mode {
+        Mode::Everyday => NEW_TAB_HTML.to_owned(),
+        Mode::Focus => NEW_TAB_HTML.replace(
+            "<h1>Rust Browser</h1>",
+            "<h1>Focus</h1><p>Distracting sites are blocked while the timer runs.</p>",
+        ),
+        Mode::Private => NEW_TAB_HTML.replace(
+            "<h1>Rust Browser</h1>",
+            "<h1>Private</h1><p>Nothing from Private mode is kept after you close it.</p>",
+        ),
+        Mode::Bank => BANK_TAB_HTML.to_owned(),
+    };
     let mut url = String::from("data:text/html;charset=utf-8,");
-    for byte in NEW_TAB_HTML.bytes() {
+    for byte in html.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
             url.push(byte as char);
         } else {
@@ -145,6 +200,18 @@ input{width:100%;box-sizing:border-box;padding:14px 20px;font:inherit;color:inhe
 input:focus{border-color:var(--accent)}
 p{opacity:.6;font-size:13px;margin-top:14px}
 </style></head><body><main><h1>Rust Browser</h1><form action="https://duckduckgo.com/" method="get"><input name="q" placeholder="Search DuckDuckGo" autocomplete="off"></form></main></body></html>"#;
+
+const BANK_TAB_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="rust-browser-new-tab"><title>Bank mode</title><style>
+:root{color-scheme:light dark;--bg:#f3f8f4;--fg:#1f2328;--box:#fff;--line:#cfe0d3;--accent:#1a7f37}
+@media (prefers-color-scheme:dark){:root{--bg:#18201a;--fg:#e6e7ea;--box:#222b24;--line:#33463a;--accent:#4cc26b}}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,"Segoe UI",sans-serif}
+main{display:flex;flex-direction:column;align-items:center;justify-content:center;height:80%;text-align:center}
+h1{font-weight:600;font-size:28px;margin:0 0 10px}
+p{opacity:.7;font-size:14px;margin:0 0 22px;max-width:520px;line-height:1.5}
+nav{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;max-width:620px}
+a{padding:10px 16px;border-radius:20px;background:var(--box);border:1px solid var(--line);color:inherit;text-decoration:none}
+a:hover{border-color:var(--accent)}
+</style></head><body><main><h1>Bank mode</h1><p>This window is sealed off from your other tabs. It only opens banks and payment sites, keeps nothing on disk, and clears what you copy after 30 seconds.</p><nav><a href="https://www.kotak.com/">Kotak</a><a href="https://www.hdfcbank.com/">HDFC Bank</a><a href="https://www.icicibank.com/">ICICI Bank</a><a href="https://www.onlinesbi.sbi/">SBI</a><a href="https://www.axisbank.com/">Axis Bank</a></nav></main></body></html>"#;
 
 #[cfg(test)]
 mod tests {
@@ -176,6 +243,9 @@ mod tests {
         assert!(is_new_tab(url.as_str()));
         assert!(!is_new_tab("https://example.com/"));
         assert!(!url.as_str().contains(' '));
+        for mode in Mode::ALL {
+            assert!(is_new_tab(new_tab_url_for(mode).as_str()));
+        }
     }
 
     #[test]
@@ -189,6 +259,7 @@ mod tests {
                 crashed: false,
                 favicon: None,
                 asleep: false,
+                group: None,
             }],
             address: String::new(),
             can_go_back: false,
@@ -196,12 +267,17 @@ mod tests {
             loading: false,
             active_id: 1,
             zoom: 100,
+            mode: Mode::Bank,
+            open_modes: vec![Mode::Everyday, Mode::Bank],
+            notice: None,
+            focus_minutes: None,
         };
         let script = state.script();
         assert!(script.starts_with("window.ui && window.ui.update({"));
         assert!(script.contains(r#"\"hi\""#));
         assert!(script.contains("canGoBack"));
         assert!(script.contains("activeId"));
+        assert!(script.contains(r#""mode":"bank""#));
     }
 
     #[test]
@@ -217,6 +293,16 @@ mod tests {
         assert_eq!(
             Command::parse(r#"{"cmd":"focus_address"}"#),
             Some(Command::FocusAddress)
+        );
+        assert_eq!(
+            Command::parse(r#"{"cmd":"switch_mode","mode":"focus"}"#),
+            Some(Command::SwitchMode { mode: Mode::Focus })
+        );
+        assert_eq!(
+            Command::for_shortcut(engine_api::Shortcut::PrivateMode),
+            Command::SwitchMode {
+                mode: Mode::Private
+            }
         );
         assert_eq!(
             Command::for_shortcut(engine_api::Shortcut::TabAt(8)),

@@ -28,6 +28,15 @@ fn profile_dir() -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
+/// Unpacked extensions for Everyday and Focus, one folder each:
+/// `%LOCALAPPDATA%\RustBrowser\Extensions`.
+#[cfg(windows)]
+fn extensions_dir() -> Option<std::path::PathBuf> {
+    let dir = platform::data_dir()?.join("Extensions");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
 impl ChromeView {
     /// Creates the interface view showing `html`.
     ///
@@ -43,7 +52,17 @@ impl ChromeView {
     ) -> Result<Self, EngineError> {
         let parent = Parent(parent);
         let mut context = WebContext::new(profile_dir());
-        let webview = WebViewBuilder::new_with_web_context(&mut context)
+        let builder = WebViewBuilder::new_with_web_context(&mut context);
+        // This view starts Everyday's WebView2 browser, which Everyday and Focus tabs
+        // share: SmartScreen on, extensions allowed.
+        #[cfg(windows)]
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            builder
+                .with_additional_browser_args(crate::profile::browser_args(true, false))
+                .with_browser_extensions_enabled(true)
+        };
+        let webview = builder
             .with_html(html)
             .with_bounds(rect(bounds))
             .with_ipc_handler(move |request| on_message(request.into_body()))
@@ -61,6 +80,10 @@ impl ChromeView {
             .with_devtools(cfg!(debug_assertions))
             .build_as_child(&parent)
             .map_err(|error| EngineError::Backend(error.to_string()))?;
+        #[cfg(windows)]
+        if let Some(dir) = extensions_dir() {
+            crate::win::load_extensions(&webview, &dir);
+        }
         Ok(Self {
             webview,
             _context: context,

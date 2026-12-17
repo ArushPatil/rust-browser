@@ -6,6 +6,7 @@ members = [
     "crates/content-filter",
     "crates/engine-system",
     "crates/platform",
+    "crates/site-guard",
 ]
 
 [workspace.package]
@@ -19,6 +20,7 @@ content-filter = { path = "crates/content-filter" }
 engine-api = { path = "crates/engine-api" }
 engine-system = { path = "crates/engine-system" }
 platform = { path = "crates/platform" }
+site-guard = { path = "crates/site-guard" }
 
 anyhow = "1"
 env_logger = "0.11"

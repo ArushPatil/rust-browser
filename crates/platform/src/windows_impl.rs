@@ -149,3 +149,23 @@ pub(crate) fn release_free_memory() {
         }
     }
 }
+
+pub(crate) fn clipboard_sequence() -> Option<u32> {
+    use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+    // SAFETY: plain Win32 call with no arguments.
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    (sequence != 0).then_some(sequence)
+}
+
+pub(crate) fn clear_clipboard() -> bool {
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+    // SAFETY: open with no owner window, empty, close; each call checks its own result.
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let emptied = EmptyClipboard().is_ok();
+        let _ = CloseClipboard();
+        emptied
+    }
+}
