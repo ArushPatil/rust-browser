@@ -62,15 +62,15 @@ number) runs the normal browser under a cap of your choosing.
 
 ## Low memory and crashes
 
-- On a PC with less than about 6.5 GB of memory, hidden tabs suspend after 30 s and
-  sleep after 10 minutes. On any PC, when memory is nearly full, background tabs sleep at
+- On a PC with less than about 6.5 GB of memory, hidden tabs suspend after 10 s and
+  sleep after 10 minutes. Elsewhere it is 30 s and 20 minutes. On any PC, when memory is nearly full, background tabs sleep at
   once, least used first; each reopens at its page when picked.
 - A page that crashes reloads by itself once; a hidden one reopens when picked.
 - If Edge's engine itself stops, the browser starts it again with every tab kept.
 - Waking speed: the self-test wakes 8 sleeping tabs one after another and times each,
   from the click to the page fully loaded. It fails if the median is over 1.5 s or any
   tab takes over 4 s (3 s and 10 s on the 1.5 GB budget). To check by hand, open 20
-  tabs, leave them 30 minutes until they fade (asleep), then click
+  tabs, leave them 20 minutes until they fade (asleep), then click
   through them: each should show its page again within about a second.
 
 ## Shortcuts

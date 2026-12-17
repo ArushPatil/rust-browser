@@ -83,7 +83,7 @@ last tab of Focus, Bank or Private closes that mode and goes back to Everyday; t
 Everyday tab closes the window.
 
 - **Everyday**: the interface's WebView2 environment and profile
-  (`%LOCALAPPDATA%\Oxide\WebView2`). Ad blocking, tab sleep (2 min suspend, 30 min
+  (`%LOCALAPPDATA%\Oxide\WebView2`). Ad blocking, tab sleep (30 s suspend, 20 min
   close), SmartScreen, password saving, and extensions: each unpacked extension folder in
   `%LOCALAPPDATA%\Oxide\Extensions` is loaded at start (WebView2's
   AddBrowserExtension; a broken one is logged and skipped).
@@ -207,10 +207,10 @@ they are in git history (commit 71aedab and earlier) if ever needed.
   starting its own. The profile lives in the data folder (`%LOCALAPPDATA%\Oxide\WebView2`).
 - A tab you switch away from is hidden and told to use little memory (WebView2's low
   memory target), so its renderer trims caches straight away.
-- After 2 minutes hidden it is suspended: its scripts and timers stop and it uses no CPU
+- After 30 seconds hidden it is suspended: its scripts and timers stop and it uses no CPU
   (`RUST_BROWSER_SUSPEND_SECONDS`). Tabs playing audio are left alone. Showing the tab
   resumes it instantly, with the page as it was.
-- After 30 minutes unused the tab's page is closed and its processes exit
+- After 20 minutes unused the tab's page is closed and its processes exit
   (`RUST_BROWSER_SLEEP_MINUTES`, 0 turns it off; 2 minutes when the machine is above 85%
   memory use). The tab stays in the strip, dimmed, and reloads when picked.
 - Closing a tab closes its WebView2 controller, so its renderer process exits.

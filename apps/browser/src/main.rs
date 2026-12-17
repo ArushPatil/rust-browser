@@ -126,12 +126,12 @@ fn memory_settings(cap_mb: Option<u64>) -> Vec<String> {
     if usable > 0 && usable < app::LOW_MEMORY_BYTES {
         app::LOW_MEMORY.store(true, std::sync::atomic::Ordering::Relaxed);
         lines.push(
-            "low on memory: hidden tabs suspend after 30 s and sleep after 10 minutes, \
+            "low on memory: hidden tabs suspend after 10 s and sleep after 10 minutes, \
              and memory is checked every second"
                 .to_owned(),
         );
         for (name, value) in [
-            ("RUST_BROWSER_SUSPEND_SECONDS", "30"),
+            ("RUST_BROWSER_SUSPEND_SECONDS", "10"),
             ("RUST_BROWSER_SLEEP_MINUTES", "10"),
         ] {
             if std::env::var_os(name).is_none() {

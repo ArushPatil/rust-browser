@@ -112,6 +112,15 @@ impl ChromeView {
         }
     }
 
+    /// Asks WebView2 to keep the interface's memory low while the window is minimized or
+    /// covered, and to go back to normal when it shows.
+    pub fn set_low_memory(&self, low: bool) {
+        #[cfg(windows)]
+        crate::win::set_low_memory(&self.webview, low);
+        #[cfg(not(windows))]
+        let _ = low;
+    }
+
     /// Puts the interface above the tabs' views, for the suggestion list that hangs over
     /// the top of the page.
     pub fn raise(&self) {

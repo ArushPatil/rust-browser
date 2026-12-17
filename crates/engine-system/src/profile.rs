@@ -62,12 +62,13 @@ pub fn youtube_ads_blocked() -> bool {
 }
 
 /// How long hidden tabs wait before they're suspended, unless a mode says otherwise:
-/// `RUST_BROWSER_SUSPEND_SECONDS`, 120 by default, 0 for never.
+/// `RUST_BROWSER_SUSPEND_SECONDS`, 30 by default, 0 for never. A suspended tab resumes
+/// at once when shown, so this costs nothing to wait on.
 pub fn default_suspend_after() -> Option<Duration> {
     let seconds = std::env::var("RUST_BROWSER_SUSPEND_SECONDS")
         .ok()
         .and_then(|text| text.trim().parse::<f64>().ok())
-        .unwrap_or(120.0);
+        .unwrap_or(30.0);
     (seconds > 0.0).then(|| Duration::from_secs_f64(seconds))
 }
 

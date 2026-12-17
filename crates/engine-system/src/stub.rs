@@ -124,6 +124,8 @@ impl ChromeView {
 
     pub fn raise(&self) {}
 
+    pub fn set_low_memory(&self, _low: bool) {}
+
     pub fn run_script(&self, _script: &str) {
         match self.never {}
     }

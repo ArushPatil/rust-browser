@@ -49,7 +49,7 @@ A site a mode won't open shows a notice with "Open in Everyday".
 ## Memory and CPU
 
 All tabs share one WebView2 browser process. A tab you leave is told to use little memory
-at once, is suspended (no CPU) after 2 minutes, and its page is closed after 30 minutes
+at once, is suspended (no CPU) after 30 seconds, and its page is closed after 20 minutes
 unused; it reloads when picked. Closing a tab ends its renderer process. Details in
 [NEXT.md](NEXT.md).
 

@@ -75,9 +75,9 @@ fn focus_length(policy: Option<f64>) -> Duration {
 }
 
 /// How long a background tab stays open unused before its page is closed:
-/// `RUST_BROWSER_SLEEP_MINUTES`, 30 by default, 0 for never.
+/// `RUST_BROWSER_SLEEP_MINUTES`, 20 by default, 0 for never.
 fn sleep_after(policy: Option<f64>) -> Option<Duration> {
-    let minutes = minutes_setting(policy, "RUST_BROWSER_SLEEP_MINUTES", 30.0);
+    let minutes = minutes_setting(policy, "RUST_BROWSER_SLEEP_MINUTES", 20.0);
     (minutes > 0.0).then(|| Duration::from_secs_f64(minutes * 60.0))
 }
 

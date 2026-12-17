@@ -2190,6 +2190,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Occluded(occluded) if occluded != running.occluded => {
                 running.occluded = occluded;
                 running.space.system.set_visible(!occluded);
+                running.chrome.set_low_memory(occluded);
             }
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
