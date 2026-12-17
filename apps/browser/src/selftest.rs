@@ -13,7 +13,8 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use engine_api::{Engine, LoadState, Url};
@@ -25,6 +26,55 @@ use crate::ui;
 
 /// Set when every check passed, for the exit code.
 pub static PASSED: AtomicBool = AtomicBool::new(false);
+
+/// For the watchdog: when the test last moved (ms since it began), when it finished
+/// (0 until then) and the step it is on.
+static BEAT_MS: AtomicU64 = AtomicU64::new(0);
+static FINISHED_MS: AtomicU64 = AtomicU64::new(0);
+static STEP_NAME: Mutex<&'static str> = Mutex::new("starting");
+/// The browser's main loop may stand still this long before the watchdog stops it.
+const STUCK_LIMIT: Duration = Duration::from_secs(90);
+/// After the report is written, the browser has this long to close.
+const CLOSE_LIMIT: Duration = Duration::from_secs(30);
+
+/// Watches the test from its own thread. If the browser's main loop stops moving, or the
+/// browser doesn't close after the report, it logs where it stood and ends the process
+/// with code 3, so a hang shows as a failure with a reason instead of a silent timeout.
+fn start_watchdog(began: Instant) {
+    let spawned = std::thread::Builder::new()
+        .name("self-test watchdog".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let now = began.elapsed().as_millis() as u64;
+                let finished = FINISHED_MS.load(Ordering::SeqCst);
+                let step = STEP_NAME.lock().map(|s| *s).unwrap_or("unknown");
+                if finished > 0 {
+                    if now.saturating_sub(finished) > CLOSE_LIMIT.as_millis() as u64 {
+                        log::error!(
+                            "self-test watchdog: the report was written but the browser didn't close in {} s; ending it",
+                            CLOSE_LIMIT.as_secs()
+                        );
+                        log::logger().flush();
+                        std::process::exit(3);
+                    }
+                    continue;
+                }
+                let beat = BEAT_MS.load(Ordering::SeqCst);
+                if now.saturating_sub(beat) > STUCK_LIMIT.as_millis() as u64 {
+                    log::error!(
+                        "self-test watchdog: the browser's main loop hasn't moved for {} s, during \"{step}\"; ending it",
+                        STUCK_LIMIT.as_secs()
+                    );
+                    log::logger().flush();
+                    std::process::exit(3);
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("self-test watchdog didn't start: {error}");
+    }
+}
 
 /// How many busy tabs the memory checks open.
 const BUSY_TABS: usize = 20;
@@ -165,6 +215,8 @@ impl SelfTest {
         low_memory: bool,
     ) -> std::io::Result<Self> {
         let port = serve()?;
+        BEAT_MS.store(began.elapsed().as_millis() as u64, Ordering::SeqCst);
+        start_watchdog(began);
         Ok(SelfTest {
             report_path,
             data_dir,
@@ -262,6 +314,10 @@ impl SelfTest {
             ("the browser is still healthy at the end", Self::finish),
         ];
         let steps = if self.low_memory { low_memory } else { steps };
+        BEAT_MS.store(self.began.elapsed().as_millis() as u64, Ordering::SeqCst);
+        if let (Some((name, _)), Ok(mut current)) = (steps.get(self.step), STEP_NAME.lock()) {
+            *current = name;
+        }
         let Some((name, run)) = steps.get(self.step) else {
             // Write the report once: the event loop can ask again before it stops.
             if !self.reported {
@@ -329,6 +385,10 @@ impl SelfTest {
             "self-test finished: {} checks, {failed} failed; report in {}",
             report.checks.len(),
             self.report_path.display()
+        );
+        FINISHED_MS.store(
+            self.began.elapsed().as_millis().max(1) as u64,
+            Ordering::SeqCst,
         );
     }
 

@@ -158,7 +158,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force lowmem | Out-Null
           $p = Start-Process -FilePath target\release\browser.exe -ArgumentList '--self-test', "$PWD\lowmem\lowmem-report.json", '--low-memory' -PassThru
-          $p.WaitForExit()
+          if (-not $p.WaitForExit(600000)) { Write-Warning "low-memory self-test still running after 10 minutes; stopping it"; Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
           if (Test-Path lowmem\lowmem-report.json) { Get-Content lowmem\lowmem-report.json }
           if (Test-Path lowmem\lowmem-report.log) { Select-String -Path lowmem\lowmem-report.log -Pattern 'self-test |memory|Memory:|restart|stopped|ERROR|WARN' | ForEach-Object { $_.Line } }
           if ($p.ExitCode -ne 0) { Write-Error "low-memory self-test failed (exit code $($p.ExitCode))"; exit 1 }
