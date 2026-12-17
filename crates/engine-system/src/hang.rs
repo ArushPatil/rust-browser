@@ -26,6 +26,20 @@ static BUSY_SINCE_MS: AtomicU64 = AtomicU64::new(0);
 static ENDED: AtomicUsize = AtomicUsize::new(0);
 /// The thread making the calls (the browser's window thread).
 static CALLER: AtomicU32 = AtomicU32::new(0);
+/// The engine call or step most recently entered, for reports of a freeze.
+static LAST: std::sync::Mutex<&'static str> = std::sync::Mutex::new("none");
+
+/// Notes what the engine is doing, so a freeze report can say where it stood.
+pub(crate) fn note(what: &'static str) {
+    if let Ok(mut last) = LAST.try_lock() {
+        *last = what;
+    }
+}
+
+/// The engine call or step most recently entered.
+pub fn last_engine_step() -> &'static str {
+    LAST.lock().map(|last| *last).unwrap_or("unknown")
+}
 
 fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
@@ -42,8 +56,9 @@ pub(crate) struct EngineCall {
 }
 
 impl EngineCall {
-    pub(crate) fn enter() -> Self {
+    pub(crate) fn enter(what: &'static str) -> Self {
         start_watchdog();
+        note(what);
         CALLER.store(current_thread(), Ordering::SeqCst);
         let outermost = BUSY_SINCE_MS
             .compare_exchange(0, now_ms(), Ordering::SeqCst, Ordering::SeqCst)
@@ -74,8 +89,9 @@ fn start_watchdog() {
                     }
                     let ended = end_engine_processes();
                     log::error!(
-                        "Edge's engine hasn't answered for {} s; ended its {ended} processes so the browser can start it again",
-                        HANG_LIMIT.as_secs()
+                        "Edge's engine hasn't answered for {} s (in {}); ended its {ended} processes so the browser can start it again",
+                        HANG_LIMIT.as_secs(),
+                        last_engine_step()
                     );
                     ENDED.fetch_add(1, Ordering::SeqCst);
                     // Give WebView2 a moment to answer the waiting call now that Edge is

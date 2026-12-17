@@ -106,7 +106,7 @@ fn build_tab(
     url: Option<&Url>,
     visible: bool,
 ) -> Result<WebView, EngineError> {
-    let _call = crate::hang::EngineCall::enter();
+    let _call = crate::hang::EngineCall::enter("build_tab");
     let load = Rc::downgrade(shared);
     let title = Rc::downgrade(shared);
     let popup = Rc::downgrade(shared);
@@ -503,7 +503,7 @@ impl Engine for SystemEngine {
     }
 
     fn close_tab(&mut self, tab: TabId) -> Result<(), EngineError> {
-        let _call = crate::hang::EngineCall::enter();
+        let _call = crate::hang::EngineCall::enter("close_tab");
         // Dropping the wry WebView closes its WebView2 controller; WebView2 then frees the
         // renderer process if no other tab uses it.
         let webview = self
@@ -550,7 +550,7 @@ impl Engine for SystemEngine {
     }
 
     fn activate(&mut self, tab: TabId) -> Result<(), EngineError> {
-        let _call = crate::hang::EngineCall::enter();
+        let _call = crate::hang::EngineCall::enter("activate");
         if !self.order.set_active(tab) {
             return Err(EngineError::NoSuchTab(tab));
         }
@@ -567,7 +567,7 @@ impl Engine for SystemEngine {
     }
 
     fn tab_info(&self, tab: TabId) -> Option<TabInfo> {
-        let _call = crate::hang::EngineCall::enter();
+        let _call = crate::hang::EngineCall::enter("tab_info");
         let mut info = self.shared.info.borrow().get(&tab).cloned()?;
         if let Some(webview) = self.webviews.get(&tab) {
             if let Ok(url) = webview.url()
@@ -582,7 +582,7 @@ impl Engine for SystemEngine {
     }
 
     fn set_bounds(&mut self, bounds: Bounds) {
-        let _call = crate::hang::EngineCall::enter();
+        let _call = crate::hang::EngineCall::enter("set_bounds");
         self.shared.bounds.set(bounds);
         let rect = rect(bounds);
         for (id, webview) in &self.webviews {
@@ -593,7 +593,7 @@ impl Engine for SystemEngine {
     }
 
     fn set_visible(&mut self, visible: bool) {
-        let _call = crate::hang::EngineCall::enter();
+        let _call = crate::hang::EngineCall::enter("set_visible");
         self.visible = visible;
         self.show_only(self.order.active());
     }
@@ -640,6 +640,7 @@ impl Engine for SystemEngine {
     }
 
     fn pump(&mut self) {
+        crate::hang::note("pump");
         let adopted = std::mem::take(&mut *self.shared.adopted.borrow_mut());
         for (tab, webview) in adopted {
             self.adopt(tab, webview);

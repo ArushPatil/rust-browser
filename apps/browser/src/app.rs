@@ -128,6 +128,16 @@ fn page_cost_percent(open_pages: u64) -> Option<u32> {
     Some(((per_page.saturating_mul(100)).div_ceil(limit)).clamp(1, 25) as u32)
 }
 
+/// What the browser's window thread did last, for reports of a freeze.
+pub(crate) static PLACE: std::sync::Mutex<&'static str> = std::sync::Mutex::new("starting");
+
+/// Notes what the window thread is doing now.
+fn here(place: &'static str) {
+    if let Ok(mut current) = PLACE.try_lock() {
+        *current = place;
+    }
+}
+
 /// One open mode: its engine and its tabs.
 struct Space {
     mode: Mode,
@@ -605,6 +615,7 @@ impl Running {
     }
 
     fn pump(&mut self) {
+        here("Running::pump");
         for space in &mut self.parked {
             space.pump_parked(&self.rules);
         }
@@ -709,6 +720,7 @@ impl Running {
 
     /// Deals with pages whose process stopped, and with engines that stopped.
     fn recover(&mut self) {
+        here("recover");
         let shared_lost = (!self.space.mode.sealed() && self.space.engine_lost())
             || self
                 .parked
@@ -923,6 +935,7 @@ impl Running {
     /// Returns the memory level to wait for when tabs were put to sleep: their memory is
     /// handed back a moment later, and a page that loads before then may not get it.
     fn make_room(&mut self) -> Option<u32> {
+        here("make_room");
         let pressure = memory_pressure()?;
         self.peak_pressure = self.peak_pressure.max(pressure);
         let candidates = self.sleep_candidates();
@@ -976,6 +989,7 @@ impl Running {
     /// Opens the new tabs that wait for memory, once it is back (or `ROOM_WAIT` has
     /// passed). Each may make room again and wait once more.
     fn finish_pending_open(&mut self) {
+        here("finish_pending_open");
         while !self.pending_open.is_empty() {
             if let Some((target, deadline)) = self.open_wait {
                 let ready = memory_pressure().is_none_or(|pressure| pressure <= target);
@@ -1058,6 +1072,7 @@ impl Running {
     }
 
     fn relieve(&mut self, threshold: u32) {
+        here("relieve");
         let Some(pressure) = memory_pressure() else {
             return;
         };
@@ -1092,6 +1107,7 @@ impl Running {
     /// Shows the active tab, waking it first if it was asleep, then puts keyboard focus
     /// where `focus` says.
     fn show_active(&mut self, focus: Focus) {
+        here("show_active");
         let Some(mut tab) = self.space.tabs.active().copied() else {
             return;
         };
@@ -1198,6 +1214,7 @@ impl Running {
     }
 
     fn open_now(&mut self, url: &Url, focus: Focus) {
+        here("open_now");
         match self.space.system.open_tab(url) {
             Ok(engine_tab) => {
                 self.space.tabs.add(engine_tab, false);
@@ -1209,6 +1226,7 @@ impl Running {
 
     /// Closes a tab. Returns false when it was the last one, so the window should close.
     fn close_tab(&mut self, id: u64) -> bool {
+        here("close_tab");
         let Some(tab) = self.space.tabs.remove(id) else {
             return true;
         };
@@ -1590,6 +1608,7 @@ impl Running {
 
     /// Sends the interface the current state if it changed, and updates the window title.
     fn sync_interface(&mut self) {
+        here("sync_interface");
         let active = self.space.tabs.active().copied();
         let mut views = Vec::new();
         let mut active_info = None;

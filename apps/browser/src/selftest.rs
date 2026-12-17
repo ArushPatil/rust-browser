@@ -62,8 +62,13 @@ fn start_watchdog(began: Instant) {
                 }
                 let beat = BEAT_MS.load(Ordering::SeqCst);
                 if now.saturating_sub(beat) > STUCK_LIMIT.as_millis() as u64 {
+                    let place = super::PLACE.lock().map(|p| *p).unwrap_or("unknown");
+                    #[cfg(any(windows, target_os = "macos"))]
+                    let engine = engine_system::last_engine_step();
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    let engine = "none";
                     log::error!(
-                        "self-test watchdog: the browser's main loop hasn't moved for {} s, during \"{step}\"; ending it",
+                        "self-test watchdog: the browser's main loop hasn't moved for {} s, during \"{step}\" (last in {place}; engine last in {engine}); ending it",
                         STUCK_LIMIT.as_secs()
                     );
                     log::logger().flush();
