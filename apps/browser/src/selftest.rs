@@ -871,12 +871,18 @@ impl SelfTest {
                     .as_ref()
                     .is_some_and(|n| n.action == Some(ui::NoticeAction::OpenInEveryday));
                 if stopped && self.stage == 2 {
-                    self.screenshot("5-focus-blocked");
                     self.stage = 3;
                     self.mark = Instant::now();
                     return Progress::Wait;
                 }
-                if stopped && self.stage == 3 && self.after(2) {
+                // Give the page saying why a moment to show before the picture.
+                if stopped && self.stage == 3 && self.after(1) {
+                    self.screenshot("5-focus-blocked");
+                    self.stage = 4;
+                    self.mark = Instant::now();
+                    return Progress::Wait;
+                }
+                if stopped && self.stage == 4 && self.after(2) {
                     r.rules.end_focus();
                     let text = r
                         .notice
@@ -885,7 +891,7 @@ impl SelfTest {
                         .unwrap_or_default();
                     return Progress::Pass(format!("stopped: {text}"));
                 }
-                if self.stage == 3 {
+                if self.stage >= 3 {
                     return Progress::Wait;
                 }
                 if Self::active_url(r).contains("youtube") {

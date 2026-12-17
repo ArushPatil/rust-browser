@@ -703,6 +703,12 @@ impl Running {
                 }
                 self.space.reloaded.insert(id, now);
                 self.page_crashes += 1;
+                // A page that ran out of memory would only run out again.
+                if memory_pressure().is_some_and(|load| load >= PRESSURE_LOAD) {
+                    log::warn!("tab {id}'s page process stopped with memory nearly full");
+                    self.relieve_memory();
+                    continue;
+                }
                 log::warn!("tab {id}'s page process stopped; reloading it");
                 if let Some(tab) = self.space.tabs.get(id).copied() {
                     let _ = self.space.system.reload(tab.engine_tab);
@@ -863,12 +869,22 @@ impl Running {
     /// When memory is nearly full, puts background tabs to sleep in every open mode,
     /// least recently used first, before Windows or the browser's cap runs out.
     fn relieve_memory(&mut self) {
+        self.relieve(CRITICAL_LOAD);
+    }
+
+    /// Before a tab opens or wakes: if memory is already fairly full, makes room first, so
+    /// the page has memory to load into.
+    fn make_room(&mut self) {
+        self.relieve(PRESSURE_LOAD);
+    }
+
+    fn relieve(&mut self, threshold: u32) {
         let Some(pressure) = memory_pressure() else {
             return;
         };
         self.peak_pressure = self.peak_pressure.max(pressure);
-        if pressure < CRITICAL_LOAD {
-            if std::mem::take(&mut self.under_pressure) {
+        if pressure < threshold {
+            if pressure < CRITICAL_LOAD && std::mem::take(&mut self.under_pressure) {
                 log::info!("memory is {pressure}% full again");
             }
             return;
@@ -928,6 +944,7 @@ impl Running {
             return;
         };
         if tab.asleep {
+            self.make_room();
             self.space.wake(tab.id);
             match self.space.tabs.get(tab.id).copied() {
                 Some(woken) if !woken.asleep => tab = woken,
@@ -1009,6 +1026,7 @@ impl Running {
             }
         };
         self.set_fullscreen(false);
+        self.make_room();
         match self.space.system.open_tab(&url) {
             Ok(engine_tab) => {
                 self.space.tabs.add(engine_tab, false);
@@ -1805,6 +1823,8 @@ impl ApplicationHandler<UserEvent> for App {
                     "startup: first page shown in {} ms",
                     self.began.elapsed().as_millis()
                 );
+                // The event loop can ask again before it stops: log once.
+                self.exit_when_ready = false;
                 event_loop.exit();
                 return;
             }

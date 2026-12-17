@@ -16,11 +16,20 @@ Open a terminal in the folder and run:
 
 A window opens and the browser tests itself: bookmarks, 20 busy tabs, tab suspend and
 sleep, memory coming back, quick open and close, pop-ups, a download, the lookalike and
-https checks, every mode, Bank's sealed storage and screen-capture hiding, and the signed
-log. It uses a
+https checks, link tracker removal, every mode, Bank's sealed storage and screen-capture
+hiding, the signed log, and Edge's engine being stopped and restarted. It uses a
 throwaway profile, so your own tabs and sign-ins are untouched. When it closes, read
 `selftest-report.json` beside the exe (`"passed": true` means every check passed). Some
 checks need the internet; offline they show as skipped.
+
+To see how it copes on a small laptop, run:
+
+    RustBrowser.exe --self-test lowmem-report.json --low-memory
+
+This gives the browser only 1.5 GB of memory (like a 4 GB laptop once Windows has its
+share), opens 40 heavy tabs, runs a page that eats all the memory it can, and stops
+Edge's engine. Read `lowmem-report.json` afterwards. `--memory-cap-mb 2048` (or any
+number) runs the normal browser under a cap of your choosing.
 
 ## Modes
 
@@ -39,6 +48,25 @@ checks need the internet; offline they show as skipped.
   the new tab page. Bank and Private keep no bookmarks.
 - Downloads go to your Downloads folder, with Edge's download panel.
 - Ads and trackers are blocked; unused tabs sleep to give memory back.
+
+## Privacy (much of it borrowed from Firefox)
+
+- Edge's strict tracking prevention in Everyday, Focus and Private (balanced in Bank, so
+  bank and payment pages aren't broken by it). If a site misbehaves, the policy file's
+  `privacy.tracking_prevention` can be set to `balanced`.
+- Click trackers (`utm_...`, `fbclid`, `gclid` and similar) are removed from addresses
+  before the page loads.
+- Every site is told "don't sell or share my data" (Global Privacy Control).
+- Sites asked for over plain http are tried over https first. If a site has no working
+  https version, the browser says so and offers its http version.
+
+## Low memory and crashes
+
+- On a PC with less than about 6.5 GB of memory, hidden tabs suspend after 30 s and
+  sleep after 10 minutes. On any PC, when memory is nearly full, background tabs sleep at
+  once, least used first; each reopens at its page when picked.
+- A page that crashes reloads by itself once; a hidden one reopens when picked.
+- If Edge's engine itself stops, the browser starts it again with every tab kept.
 
 ## Shortcuts
 

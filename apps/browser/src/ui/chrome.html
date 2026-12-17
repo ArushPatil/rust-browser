@@ -122,7 +122,7 @@
   .icon:active:not(:disabled) { background: var(--press); }
   .icon:disabled { opacity: .35; }
   #field {
-    flex: 1; min-width: 80px; height: 32px; margin: 0 6px; padding: 0 4px 0 10px;
+    flex: 1; min-width: 200px; height: 32px; margin: 0 6px; padding: 0 4px 0 10px;
     display: flex; align-items: center; gap: 6px;
     background: var(--field); border: 1px solid transparent; border-radius: 16px;
     transition: background .1s ease, border-color .1s ease, box-shadow .1s ease;
@@ -192,8 +192,9 @@
   }
   .pill {
     height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 12px;
-    margin: 0 2px; border-radius: 14px; border: 1px solid var(--line); flex: none;
-    max-width: 46%; white-space: nowrap;
+    margin: 0 2px; border-radius: 14px; border: 1px solid var(--line);
+    /* A notice gives way before the address does. */
+    flex: 0 1 auto; min-width: 110px; max-width: 40%; white-space: nowrap;
   }
   .pill[hidden] { display: none; }
   .pill span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
