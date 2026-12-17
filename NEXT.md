@@ -33,7 +33,8 @@ Done:
 - Open: on the 1.5 GB run the memory-hog page's tab shows as crashed but the browser's
   crash counter doesn't go up (it probably takes the hidden-window path in
   `Running::recover`); the self-test now checks the tab itself. Worth a look.
-- Run 50157132038 (106583f): all 27 normal checks and 7 low-memory checks pass (Bank's
+- Runs 50157132038 (106583f) and 50159826240 (bf79758): all 27 normal checks and 7
+  low-memory checks pass (Bank's
   site check skips when the bank's site doesn't answer the CI machine).
 - Arush's measurement, same 3 tabs: Chrome 37 processes 1,739 MB; Brave 21, 1,019 MB;
   this browser 25, 605.5 MB.
