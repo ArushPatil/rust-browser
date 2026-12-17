@@ -75,9 +75,12 @@ number) runs the normal browser under a cap of your choosing.
 
 ## The interface (please try by hand)
 
-- **One bar**: there should be a single top bar with the red, yellow and green circles
-  at its left. Drag the empty part of the tab strip to move the window, double-click it
-  to maximize, drag the window's edges to resize.
+- **One bar**: with one tab open there is a single slim bar (circles, back/forward, the
+  address field, modes and +), as in Safari. Open a second tab and the tab row fades
+  in above it; close back to one tab and it goes. Drag empty space in the bar or the
+  tab row to move the window, double-click to maximize, drag the edges to resize.
+- **No white flash**: open and close tabs quickly, in light and in dark Windows themes.
+  New tabs should show the theme's colour, never a white rectangle.
 - **Mode switch**: click Focus, Bank and Private; the glass pill should slide and settle
   with a small stretch, never jump. Press and drag the pill, and throw it; arrow keys
   move it too. Bank asks for Windows Hello first; if you cancel, the pill slides back.
@@ -86,6 +89,10 @@ number) runs the normal browser under a cap of your choosing.
 - **Address field**: idle, it shows just the site name and a lock. Click it to see the
   full address. Type a few letters: bookmarks, history and Google suggestions appear,
   and the rest of a site you've visited fills in grey (Tab or the right arrow accepts).
+- **Focus timer**: in Focus, click Start or the timer. Pick a length (15 to 90 minutes,
+  or type one under Custom and press Enter) or Pomodoro (25 minutes focus, 5 minute
+  break, 15 after four rounds; the dots count rounds). Breaks open distracting sites and
+  say so; your choice is remembered next time.
 - **YouTube**: play a few videos; ads should not play and ad boxes should be gone.
 - **Smoothness**: with Windows' "Animation effects" turned off (Settings, Accessibility,
   Visual effects), motion should become a quick fade.

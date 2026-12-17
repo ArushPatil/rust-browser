@@ -4,6 +4,21 @@ Last updated: 2026-12-17 (UTC), round 6 on branch `browser-ui`: hardening, low m
 crash recovery, Firefox-style privacy, Google search. The browser runs only on the system
 webview (Edge's WebView2 on Windows, WebKit on macOS).
 
+## Polish round 2 (Dec 18)
+
+- No white flash: tab views and the interface paint the Windows theme's colour
+  (`engine_system::set_dark_theme`, from winit's theme, updated on ThemeChanged) before
+  their page draws; `close_tab` shows the next tab before dropping the old one, and
+  `show_only` shows before it hides.
+- Safari's one-bar layout: `State.compact` (fewer than 2 tabs) makes the interface 52 px
+  (`ui::COMPACT_HEIGHT`); the lights and + move into the toolbar. The self-test checks
+  the page's top edge with one and two tabs.
+- Focus timer (`focus.rs`): menu of lengths or pomodoro, plan kept in `focus.json`
+  (the person's choice wins over the policy's default length). Self-test step "the
+  Focus timer's menu starts a pomodoro", screenshot 9-focus-menu.
+- New icon (`res/icon.ico`, `res/oxide-1024.png`, drawn by a script outside the repo);
+  the program is `oxide.exe`.
+
 ## Oxide round (2026-12-18): Apple-style interface, YouTube ads, suggestions
 
 Done:
