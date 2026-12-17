@@ -283,6 +283,22 @@ pub fn hide_from_capture(window: isize, hide: bool) -> bool {
     }
 }
 
+/// Takes away Windows' title bar so the browser's own tab strip is the top of the
+/// window, keeping the window's resize edges, shadow, snapping and rounded corners.
+/// The browser draws its own close, minimize and maximize buttons. Returns whether it
+/// worked; only Windows does this.
+pub fn merge_title_bar(window: isize) -> bool {
+    #[cfg(windows)]
+    {
+        windows_impl::merge_title_bar(window)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 /// Tells the user something went wrong, in a window of its own (Windows) or on the
 /// terminal (elsewhere). For failures before the browser window exists.
 pub fn show_error(title: &str, text: &str) {

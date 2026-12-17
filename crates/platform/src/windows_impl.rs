@@ -332,6 +332,68 @@ pub(crate) fn hide_from_capture(window: isize, hide: bool) -> bool {
     }
 }
 
+pub(crate) fn merge_title_bar(window: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+    let hwnd = HWND(window as *mut core::ffi::c_void);
+    // SAFETY: `window` is a live top-level window of this process, and the subclass
+    // procedure only adjusts the sizes Windows passes it.
+    unsafe {
+        if !SetWindowSubclass(hwnd, Some(title_bar_proc), 0x0A1DE, 0).as_bool() {
+            return false;
+        }
+        // Make Windows measure the frame again, without the title bar.
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .is_ok()
+    }
+}
+
+/// Keeps the side and bottom resize edges Windows works out, but starts the window's
+/// inside at its very top, where the title bar was. A maximized window overhangs the
+/// screen by its frame, so its inside starts that much lower.
+unsafe extern "system" fn title_bar_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    message: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsZoomed, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYFRAME, WM_NCCALCSIZE,
+    };
+    // SAFETY: Windows calls this with the window's own messages; for WM_NCCALCSIZE with
+    // wparam set, lparam points to an NCCALCSIZE_PARAMS for the length of the call.
+    unsafe {
+        if message != WM_NCCALCSIZE || wparam.0 == 0 {
+            return DefSubclassProc(hwnd, message, wparam, lparam);
+        }
+        let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
+        let top = (*params).rgrc[0].top;
+        let result = DefSubclassProc(hwnd, message, wparam, lparam);
+        (*params).rgrc[0].top = top;
+        if IsZoomed(hwnd).as_bool() {
+            let dpi = GetDpiForWindow(hwnd);
+            (*params).rgrc[0].top += GetSystemMetricsForDpi(SM_CYFRAME, dpi)
+                + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        }
+        result
+    }
+}
+
 pub(crate) fn verify_user(
     window: isize,
     message: &str,

@@ -23,7 +23,7 @@ use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::raw_window_handle::HasWindowHandle;
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
 
 use crate::modes::{self, BankLock, Block, ClipboardGuard, Mode, Rules};
 use crate::tabs::{Tabs, zoom_step};
@@ -527,6 +527,10 @@ struct Running {
     suggest_height: u32,
     /// How many times the search engine sent suggestions (for the self-test).
     remote_answers: usize,
+    /// Windows' title bar is gone and the tab strip draws the window buttons.
+    frameless: bool,
+    /// The window has keyboard focus.
+    window_active: bool,
     // Field order matters: tabs share the interface's browser process, and both drop
     // before the window they draw into.
     /// The mode showing.
@@ -1516,6 +1520,24 @@ impl Running {
                 self.navigate(&text);
             }
             C::Suggest { text } => self.suggest(text),
+            C::WindowClose => return false,
+            C::WindowMinimize => self.main.set_minimized(true),
+            C::WindowMaximize => self.main.set_maximized(!self.main.is_maximized()),
+            C::WindowDrag => {
+                if let Err(error) = self.main.drag_window() {
+                    log::debug!("moving the window: {error}");
+                }
+            }
+            C::WindowResize { edge } => {
+                let direction = match edge.as_str() {
+                    "nw" => ResizeDirection::NorthWest,
+                    "ne" => ResizeDirection::NorthEast,
+                    _ => ResizeDirection::North,
+                };
+                if let Err(error) = self.main.drag_resize_window(direction) {
+                    log::debug!("resizing the window: {error}");
+                }
+            }
             C::SuggestHeight { height } => {
                 let height = height.min(560);
                 if height != self.suggest_height {
@@ -1767,6 +1789,9 @@ impl Running {
             open_modes,
             notice: self.notice.clone(),
             bookmarked,
+            frameless: self.frameless,
+            maximized: self.main.is_maximized(),
+            window_active: self.window_active,
             focus_minutes: (self.space.mode == Mode::Focus)
                 .then(|| self.rules.focus_minutes_left())
                 .flatten(),
@@ -1936,6 +1961,8 @@ impl App {
             attributes.with_window_icon(icon)
         };
         let main = Rc::new(event_loop.create_window(attributes)?);
+        // One bar at the top: the tab strip, with its own window buttons.
+        let frameless = platform::merge_title_bar(native_handle(&main));
         let scale = main.scale_factor();
         let size = main.inner_size();
         let chrome_height = (ui::HEIGHT * scale).round() as u32;
@@ -1992,6 +2019,8 @@ impl App {
             suggest_query: String::new(),
             suggest_height: 0,
             remote_answers: 0,
+            frameless,
+            window_active: true,
             rules,
             space: everyday,
             parked: Vec::new(),
@@ -2192,6 +2221,7 @@ impl ApplicationHandler<UserEvent> for App {
                 running.space.system.set_visible(!occluded);
                 running.chrome.set_low_memory(occluded);
             }
+            WindowEvent::Focused(focused) => running.window_active = focused,
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if running.fullscreen && event.logical_key == Key::Named(NamedKey::Escape) {

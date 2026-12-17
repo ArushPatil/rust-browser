@@ -73,6 +73,18 @@ pub enum Command {
     SuggestHeight {
         height: u32,
     },
+    /// The window buttons in the tab strip.
+    WindowClose,
+    WindowMinimize,
+    /// Maximize the window, or restore it if it is maximized.
+    WindowMaximize,
+    /// The mouse went down on empty tab strip: move the window with it.
+    WindowDrag,
+    /// The mouse went down on the window's top edge: resize from it. `edge` is `n`,
+    /// `nw` or `ne`.
+    WindowResize {
+        edge: String,
+    },
 }
 
 impl Command {
@@ -169,6 +181,11 @@ pub struct State {
     /// Whether the page showing is bookmarked; `None` hides the star (no web page, or a
     /// mode that keeps nothing).
     pub bookmarked: Option<bool>,
+    /// The window has no Windows title bar, so the tab strip shows the window buttons.
+    pub frameless: bool,
+    pub maximized: bool,
+    /// The window has keyboard focus (the window buttons grey out when it hasn't).
+    pub window_active: bool,
 }
 
 impl State {
@@ -431,6 +448,9 @@ mod tests {
             notice: None,
             focus_minutes: None,
             bookmarked: None,
+            frameless: true,
+            maximized: false,
+            window_active: true,
         };
         let script = state.script();
         assert!(script.starts_with("window.ui && window.ui.update({"));

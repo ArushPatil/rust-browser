@@ -68,6 +68,7 @@
   #strip {
     height: 40px; display: flex; align-items: center; padding: 4px 8px 0; gap: 4px;
   }
+  body.frameless #strip { padding-left: 10px; }
   #tabs {
     display: flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto;
     overflow-x: auto; scrollbar-width: none; padding: 2px 1px;
@@ -233,6 +234,28 @@
   .tab[data-group="4"] { --group: #bf5af2; }
   .tab[data-group="5"] { --group: #ffd60a; }
 
+  /* Window buttons: Apple's three circles, at the left of the tab strip, when the window
+     has no Windows title bar. Grey while another window has the keyboard. */
+  #lights { display: none; align-items: center; gap: 8px; padding: 0 12px 0 6px; height: 100%; flex: none; }
+  body.frameless #lights { display: flex; }
+  #lights button {
+    width: 12px; height: 12px; border-radius: 50%; display: grid; place-items: center;
+    box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .18);
+  }
+  #lights svg { width: 8px; height: 8px; stroke: rgba(0, 0, 0, .55); stroke-width: 1.6; opacity: 0; }
+  #lights:hover svg { opacity: 1; }
+  #w-close { background: #ff5f57; }
+  #w-min { background: #febc2e; }
+  #w-max { background: #28c840; }
+  #lights button:active { filter: brightness(.85); }
+  body.inactive #lights:not(:hover) button { background: #d9d9dc; }
+  @media (prefers-color-scheme: dark) { body.inactive #lights:not(:hover) button { background: #4b4b50; } }
+  body[data-mode="private"].inactive #lights:not(:hover) button { background: #4b4b50; }
+  #grab { flex: 1; align-self: stretch; min-width: 24px; }
+  /* The window's top edge, for resizing, since Windows' own edge is under the strip. */
+  #edge { position: fixed; top: 0; left: 0; right: 0; height: 4px; cursor: ns-resize; display: none; z-index: 5; }
+  body.frameless:not(.maximized) #edge { display: block; }
+
   /* Suggestions under the address bar */
   #suggest { padding: 6px 0 10px; border-bottom: .5px solid var(--chrome-edge); }
   #suggest[hidden] { display: none; }
@@ -251,11 +274,18 @@
 </style>
 </head>
 <body data-mode="everyday">
+  <div id="edge"></div>
   <div id="strip">
+    <div id="lights">
+      <button id="w-close" title="Close" aria-label="Close"><svg viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5"/></svg></button>
+      <button id="w-min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 8 8"><path d="M1.2 4h5.6"/></svg></button>
+      <button id="w-max" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 8 8"><path d="M4 1.2v5.6M1.2 4h5.6"/></svg></button>
+    </div>
     <div id="tabs" role="tablist"></div>
     <button id="new" title="New tab (Ctrl+T)">
       <svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>
     </button>
+    <div id="grab"></div>
   </div>
   <div id="bar">
     <button class="icon" id="back" title="Back (Alt+Left)" disabled>
@@ -430,6 +460,10 @@
     zoom.textContent = state.zoom + "%";
 
     document.body.dataset.mode = state.mode;
+    document.body.classList.toggle("frameless", !!state.frameless);
+    document.body.classList.toggle("maximized", !!state.maximized);
+    document.body.classList.toggle("inactive", state.windowActive === false);
+    $("w-max").title = state.maximized ? "Restore" : "Maximize";
     for (const button of $("modes").children) {
       const mode = button.dataset.mode;
       button.classList.toggle("on", mode === state.mode);
@@ -616,9 +650,29 @@
   });
   $("notice-close").addEventListener("click", () => send({ cmd: "dismiss_notice" }));
   $("focus-button").addEventListener("click", (e) => send({ cmd: e.currentTarget.dataset.cmd }));
-  // Double-click on empty tab strip space opens a tab, as in other browsers.
+  // Empty tab strip is the window's title bar: drag it to move the window, double-click
+  // it to maximize. Without a frameless window, a double-click opens a tab instead.
+  const empty = (target) => target === $("strip") || target === tabsEl || target === $("grab") || target === $("lights");
+  $("strip").addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || !empty(e.target) || !state || !state.frameless) return;
+    e.preventDefault();
+    send({ cmd: e.detail >= 2 ? "window_maximize" : "window_drag" });
+  });
   $("strip").addEventListener("dblclick", (e) => {
-    if (e.target === $("strip") || e.target === tabsEl) send({ cmd: "new_tab" });
+    if (empty(e.target) && state && !state.frameless) send({ cmd: "new_tab" });
+  });
+  $("w-close").addEventListener("click", () => send({ cmd: "window_close" }));
+  $("w-min").addEventListener("click", () => send({ cmd: "window_minimize" }));
+  $("w-max").addEventListener("click", () => send({ cmd: "window_maximize" }));
+  const edgeOf = (x) => (x < 12 ? "nw" : x > window.innerWidth - 12 ? "ne" : "n");
+  $("edge").addEventListener("mousemove", (e) => {
+    const edge = edgeOf(e.clientX);
+    $("edge").style.cursor = edge === "nw" ? "nwse-resize" : edge === "ne" ? "nesw-resize" : "ns-resize";
+  });
+  $("edge").addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    send({ cmd: "window_resize", edge: edgeOf(e.clientX) });
   });
 
   // Shortcuts while the interface has focus. Pages report the same keys to the browser.
