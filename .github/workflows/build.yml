@@ -134,6 +134,13 @@ jobs:
           Copy-Item target\release\oxide.exe Oxide\oxide.exe
           Copy-Item policy.example.json Oxide\
           Copy-Item TESTING.md Oxide\
+          # The zip, printed into the log too, for when the artifact can't be downloaded
+          # (the build assistant's network reaches the log but not artifact storage).
+          Compress-Archive -Path Oxide -DestinationPath Oxide-windows.zip -Force
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\Oxide-windows.zip"))
+          Write-Output "ZIP-BEGIN Oxide-windows.zip $((Get-FileHash Oxide-windows.zip -Algorithm SHA256).Hash)"
+          for ($i = 0; $i -lt $b64.Length; $i += 4000) { Write-Output ("ZIP " + $b64.Substring($i, [Math]::Min(4000, $b64.Length - $i))) }
+          Write-Output "ZIP-END"
 
       - name: Upload the Windows build
         if: matrix.name == 'windows'
