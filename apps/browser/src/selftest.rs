@@ -84,6 +84,12 @@ struct Numbers {
     page_crashes: usize,
     engine_restarts: usize,
     peak_pressure_percent: u32,
+    sleeping_tabs_woken: usize,
+    wake_ms_median: u128,
+    wake_ms_max: u128,
+    memory_after_wake_mib: u64,
+    low_memory_wake_ms_median: u128,
+    low_memory_wake_ms_max: u128,
 }
 
 #[derive(Debug, Serialize)]
@@ -129,6 +135,26 @@ pub struct SelfTest {
     count: usize,
     saved: (usize, usize, usize),
     ids: Vec<u64>,
+    /// How long each sleeping tab took, from being picked to its page fully loaded.
+    times: Vec<u128>,
+}
+
+/// A sleeping tab must be back at its page within these, or the check fails.
+const WAKE_MEDIAN_LIMIT_MS: u128 = 1500;
+const WAKE_MAX_LIMIT_MS: u128 = 4000;
+/// On the 1.5 GB budget each page rebuilds 48 MB while the browser makes room.
+const LOW_WAKE_MEDIAN_LIMIT_MS: u128 = 3000;
+const LOW_WAKE_MAX_LIMIT_MS: u128 = 10000;
+/// How many sleeping tabs the normal run wakes one after another.
+const TABS_TO_WAKE: usize = 8;
+
+fn median_max(times: &[u128]) -> (u128, u128) {
+    if times.is_empty() {
+        return (0, 0);
+    }
+    let mut sorted = times.to_vec();
+    sorted.sort_unstable();
+    (sorted[sorted.len() / 2], sorted[sorted.len() - 1])
 }
 
 impl SelfTest {
@@ -161,6 +187,7 @@ impl SelfTest {
             count: 0,
             saved: (0, 0, 0),
             ids: Vec::new(),
+            times: Vec::new(),
         })
     }
 
@@ -273,6 +300,7 @@ impl SelfTest {
         self.stage = 0;
         self.count = 0;
         self.ids.clear();
+        self.times.clear();
         self.mark = Instant::now();
         false
     }
@@ -559,17 +587,58 @@ impl SelfTest {
         Progress::Pass(detail)
     }
 
+    /// Wakes sleeping tabs one after another and times each, from the pick to its page
+    /// fully loaded. Slow waking fails the check.
     fn wake(&mut self, r: &mut Running) -> Progress {
         if self.stage == 0 {
-            let Some(id) = r.space.tabs.iter().find(|tab| tab.asleep).map(|tab| tab.id) else {
+            self.ids = r
+                .space
+                .tabs
+                .iter()
+                .filter(|tab| tab.asleep)
+                .map(|tab| tab.id)
+                .take(TABS_TO_WAKE)
+                .collect();
+            let Some(&first) = self.ids.first() else {
                 return Progress::Fail("no sleeping tab to wake".into());
             };
-            r.activate(id);
+            self.count = 0;
+            self.mark = Instant::now();
+            r.activate(first);
             self.stage = 1;
             return Progress::Wait;
         }
+        let Some(&id) = self.ids.get(self.count) else {
+            let (median, max) = median_max(&self.times);
+            let (memory, _, _) = self.memory();
+            self.numbers.sleeping_tabs_woken = self.times.len();
+            self.numbers.wake_ms_median = median;
+            self.numbers.wake_ms_max = max;
+            self.numbers.memory_after_wake_mib = Self::mib(memory);
+            let list = self
+                .times
+                .iter()
+                .map(|t| t.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let detail = format!(
+                "{} sleeping tabs woke at their pages: median {median} ms, slowest {max} ms ({list} ms); memory after {} MiB",
+                self.times.len(),
+                Self::mib(memory)
+            );
+            if median > WAKE_MEDIAN_LIMIT_MS || max > WAKE_MAX_LIMIT_MS {
+                return Progress::Fail(format!(
+                    "waking is too slow (limits: median {WAKE_MEDIAN_LIMIT_MS} ms, slowest {WAKE_MAX_LIMIT_MS} ms). {detail}"
+                ));
+            }
+            return Progress::Pass(detail);
+        };
         let info = Self::active_info(r).unwrap_or_default();
-        let woke = r.space.tabs.active().is_some_and(|tab| !tab.asleep);
+        let woke = r
+            .space
+            .tabs
+            .active()
+            .is_some_and(|tab| tab.id == id && !tab.asleep);
         if woke
             && info.load == Some(LoadState::Complete)
             && info
@@ -577,9 +646,20 @@ impl SelfTest {
                 .as_deref()
                 .is_some_and(|t| t.starts_with("busy "))
         {
-            return Progress::Pass(format!(
-                "woke at {}",
-                info.url.unwrap_or_default().replace(&self.base, "")
+            self.times.push(self.mark.elapsed().as_millis());
+            self.count += 1;
+            if let Some(&next) = self.ids.get(self.count) {
+                self.mark = Instant::now();
+                r.activate(next);
+            }
+            return Progress::Wait;
+        }
+        if self.after(10) {
+            return Progress::Fail(format!(
+                "sleeping tab {} of {} didn't wake in 10 s (it shows \"{}\")",
+                self.count + 1,
+                self.ids.len(),
+                info.title.unwrap_or_default()
             ));
         }
         Progress::Wait
@@ -1302,17 +1382,29 @@ impl SelfTest {
             self.stage = 1;
             self.count = 0;
             self.mark = Instant::now();
+            self.saved = (0, 0, 0);
             if let Some(&first) = self.ids.first() {
+                self.saved.2 = usize::from(r.space.tabs.get(first).is_some_and(|t| t.asleep));
                 r.activate(first);
             }
             return Progress::Wait;
         }
         let Some(&id) = self.ids.get(self.count) else {
             let crashes = r.page_crashes;
-            return Progress::Pass(format!(
-                "all {} tabs reopened at their pages; {crashes} page crashes in all",
-                self.ids.len()
-            ));
+            let (median, max) = median_max(&self.times);
+            self.numbers.low_memory_wake_ms_median = median;
+            self.numbers.low_memory_wake_ms_max = max;
+            let detail = format!(
+                "all {} tabs reopened at their pages; {} of them were asleep and woke in median {median} ms, slowest {max} ms; {crashes} page crashes in all",
+                self.ids.len(),
+                self.times.len()
+            );
+            if median > LOW_WAKE_MEDIAN_LIMIT_MS || max > LOW_WAKE_MAX_LIMIT_MS {
+                return Progress::Fail(format!(
+                    "waking is too slow on 1.5 GB (limits: median {LOW_WAKE_MEDIAN_LIMIT_MS} ms, slowest {LOW_WAKE_MAX_LIMIT_MS} ms). {detail}"
+                ));
+            }
+            return Progress::Pass(detail);
         };
         let info = Self::active_info(r).unwrap_or_default();
         let showing = r
@@ -1323,11 +1415,15 @@ impl SelfTest {
         let title = info.title.unwrap_or_default();
         let ready = title.ends_with(" ready") || self.count == 0;
         if showing && info.load == Some(LoadState::Complete) && ready {
+            if self.saved.2 == 1 {
+                self.times.push(self.mark.elapsed().as_millis());
+            }
             self.count += 1;
+            self.mark = Instant::now();
             if let Some(&next) = self.ids.get(self.count) {
+                self.saved.2 = usize::from(r.space.tabs.get(next).is_some_and(|t| t.asleep));
                 r.activate(next);
             }
-            self.mark = Instant::now();
             return Progress::Wait;
         }
         if self.after(20) {

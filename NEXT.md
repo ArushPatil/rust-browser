@@ -1,8 +1,49 @@
 # NEXT
 
-Last updated: 2026-12-17 (UTC), round 5 stages 1 and 2 on branch `browser-ui`: four
-browsing modes (Everyday, Focus, Bank, Private) and a traffic check in Rust. Round 4 removed Servo; the browser runs only on
-the system webview (Edge's WebView2 on Windows, WebKit on macOS).
+Last updated: 2026-12-17 (UTC), round 6 on branch `browser-ui`: hardening, low memory,
+crash recovery, Firefox-style privacy, Google search. The browser runs only on the system
+webview (Edge's WebView2 on Windows, WebKit on macOS).
+
+## Round 6 (2026-12-17): make it robust, test everything, hand over a build
+
+Done:
+- Google is the default search engine (policy `search_engine` can pick Bing or DuckDuckGo).
+- Bookmarks (Ctrl+D, star in the address field, tiles on the new tab page), lock or
+  "Not secure" in the address field, a page explaining why a site was stopped.
+- Window icon, version info in the exe, panic logging, error box, log rotation
+  (`browser.previous.log`), `--startup-time`.
+- Low memory: `--memory-cap-mb N` caps the browser with a Windows job object. Under 6.5 GB
+  usable, hidden tabs suspend after 30 s and sleep after 10 min, and memory is checked
+  every second (5 s otherwise). At 90% of the PC's memory or of the cap, a third of the
+  background tabs sleep (least used first, every mode but Bank); at 96%, all of them.
+  Before a tab opens or wakes at 85% or more, room is made first.
+- Crash recovery: a crashed page reloads by itself once a minute (not when memory is
+  nearly full); a hidden one reopens when picked. If Edge's browser process stops, the
+  interface and every shared mode restart with all tabs kept (asleep, reopening when
+  picked); sealed modes restart on their own. After three restarts in a minute the
+  browser closes with an error; after a second restart, the page showing stays closed.
+- Privacy: strict tracking prevention (balanced in Bank unless the policy says),
+  tracker parameters stripped from addresses, Global Privacy Control (Sec-GPC header and
+  `navigator.globalPrivacyControl`), HTTPS first with an offer of the http version when a
+  site has no working https. Policy section `privacy` sets each.
+- Wake timing: the self-test times each sleeping tab from the pick to its page fully
+  loaded (8 in the normal run, every sleeping one of 41 on 1.5 GB) and fails if slow.
+- Self-test: 24 checks (privacy, https-first and Edge-engine-restart added) and a
+  `--low-memory` run (7 checks under a 1.5 GB cap). Both run in CI on Windows.
+
+Measured on the GitHub Windows runner (run for 38e1e32):
+- Startup: first page in 0.8 s warm, 1.5 s on the first launch after a self-test; 10.9 s
+  on a brand-new VM's very first WebView2 start.
+- 20 busy tabs: 1190 MiB; after they sleep 148 MiB; after closing 147 MiB (started 127).
+  Idle CPU with 20 busy pages hidden: 1.1% of one core.
+- Edge's engine killed: interface and page back in 0.76 s with all tabs.
+- 1.5 GB budget: 40 heavy tabs (48 MB each) opened with 0 crashes; memory peaked at 94%
+  of the budget. A page eating all memory crashed, took Edge's engine with it once, and
+  the browser recovered.
+
+Not checked: a real PC's startup and memory, Windows Hello, Bank sites from India
+(hdfc.bank.in doesn't answer GitHub's runners), encrypted DNS (not done), extensions in
+the policy file.
 
 ## Round 5 plan (agreed 2026-12-17)
 
