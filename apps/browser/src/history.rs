@@ -122,6 +122,58 @@ impl History {
         self.last_counted = Some((tab, url.to_owned()));
     }
 
+    /// The pages visited, most recent first, whose title or address holds `query`
+    /// (all of them for an empty one).
+    pub fn recent(&self, query: &str, limit: usize) -> Vec<&Entry> {
+        let query = query.trim().to_lowercase();
+        let mut found: Vec<&Entry> = self
+            .items
+            .iter()
+            .filter(|item| {
+                query.is_empty()
+                    || item.title.to_lowercase().contains(&query)
+                    || bare(&item.url).to_lowercase().contains(&query)
+            })
+            .collect();
+        found.sort_by_key(|entry| std::cmp::Reverse(entry.last));
+        found.truncate(limit);
+        found
+    }
+
+    /// Forgets one page. Written out at once: someone removing a page wants it gone.
+    pub fn remove(&mut self, url: &str) -> bool {
+        let before = self.items.len();
+        self.items.retain(|item| item.url != url);
+        if self.items.len() == before {
+            return false;
+        }
+        if self
+            .last_counted
+            .as_ref()
+            .is_some_and(|(_, last)| last == url)
+        {
+            self.last_counted = None;
+        }
+        self.save();
+        true
+    }
+
+    /// Forgets the pages last visited `seconds` ago or less; all of them for `None`.
+    /// Returns how many went.
+    pub fn clear_recent(&mut self, seconds: Option<u64>) -> usize {
+        let before = self.items.len();
+        match seconds {
+            Some(seconds) => {
+                let since = now().saturating_sub(seconds);
+                self.items.retain(|item| item.last < since);
+            }
+            None => self.items.clear(),
+        }
+        self.last_counted = None;
+        self.save();
+        before - self.items.len()
+    }
+
     /// Writes changes out if some are waiting and the last write was a while ago.
     pub fn save_if_due(&mut self) {
         if self.dirty && self.saved.is_none_or(|at| at.elapsed() >= SAVE_EVERY) {
@@ -232,6 +284,29 @@ fn score(entry: &Entry, now: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_history_page_lists_newest_first_and_forgets_on_request() {
+        let mut history = History::in_memory();
+        history.visit(1, "https://a.example/", "Alpha");
+        history.visit(1, "https://b.example/", "Beta");
+        history.items[0].last = 10;
+        history.items[1].last = 20;
+        let urls: Vec<&str> = history
+            .recent("", 10)
+            .iter()
+            .map(|e| e.url.as_str())
+            .collect();
+        assert_eq!(urls, ["https://b.example/", "https://a.example/"]);
+        assert_eq!(history.recent("alp", 10).len(), 1);
+        assert!(history.remove("https://b.example/"));
+        assert!(!history.remove("https://b.example/"));
+        history.visit(2, "https://c.example/", "Gamma");
+        assert_eq!(history.clear_recent(Some(3600)), 1);
+        assert_eq!(history.items.len(), 1);
+        assert_eq!(history.clear_recent(None), 1);
+        assert!(history.items.is_empty());
+    }
 
     #[test]
     fn visits_count_once_per_page_and_tab() {

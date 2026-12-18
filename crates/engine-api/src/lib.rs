@@ -116,6 +116,12 @@ pub enum EngineEvent {
     /// A tab's page couldn't load: the site didn't answer, or its secure connection
     /// failed. The engine shows its own error page.
     LoadFailed { tab: TabId, url: String },
+    /// A download finished: saved at `path`, or failed or was cancelled (`ok` false).
+    DownloadFinished {
+        url: String,
+        path: Option<std::path::PathBuf>,
+        ok: bool,
+    },
 }
 
 /// Browser keyboard shortcuts, in engine-neutral form. Engines whose pages take keys
@@ -142,6 +148,14 @@ pub enum Shortcut {
     PrivateMode,
     /// Ctrl+D: bookmark the page, or remove its bookmark.
     Bookmark,
+    /// Ctrl+H (Cmd+Y on the Mac, as Safari): the History page.
+    History,
+    /// Ctrl+J (Cmd+Shift+J on the Mac, as Chrome): the Downloads page.
+    Downloads,
+    /// Ctrl+Shift+O: the Bookmarks page.
+    Bookmarks,
+    /// Ctrl+, (Cmd+, on the Mac): Settings.
+    Settings,
 }
 
 impl Shortcut {
@@ -170,6 +184,12 @@ impl Shortcut {
                 "t" => Self::ReopenTab,
                 "n" if shift => Self::PrivateMode,
                 "d" if !shift => Self::Bookmark,
+                "h" if !shift => Self::History,
+                // Cmd+Y is Safari's History; Ctrl+Y is Redo on Windows, so it stays the page's.
+                "y" if !shift && cfg!(target_os = "macos") => Self::History,
+                "j" => Self::Downloads,
+                "o" if shift => Self::Bookmarks,
+                "," => Self::Settings,
                 "w" if !shift => Self::CloseTab,
                 "r" => Self::Reload,
                 "l" => Self::FocusAddress,

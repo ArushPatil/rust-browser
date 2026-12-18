@@ -111,6 +111,8 @@ pub struct Rules {
     upgraded: RefCell<HashSet<String>>,
     /// Try plain http addresses over https first.
     pub https_first: bool,
+    /// The policy picked the search engine, so Settings can't change it.
+    pub search_engine_locked: bool,
     /// Take click trackers out of addresses.
     pub strip_trackers: bool,
     /// Edge's tracker blocking outside Bank mode, and in Bank mode if the policy sets it.
@@ -189,6 +191,7 @@ impl Rules {
             allowed: RefCell::default(),
             upgraded: RefCell::default(),
             https_first: policy.privacy.https_first.unwrap_or(true),
+            search_engine_locked: policy.search_engine.is_some(),
             strip_trackers: policy.privacy.strip_link_trackers.unwrap_or(true),
             tracking: policy.privacy.tracking_prevention.unwrap_or_default(),
             tracking_set: policy.privacy.tracking_prevention.is_some(),
@@ -454,16 +457,47 @@ pub fn sealed_root() -> PathBuf {
         .join("Sealed")
 }
 
+thread_local! {
+    /// Sealed folders whose browser was started ahead (`warm`), for the mode's next setup.
+    static RESERVED: std::cell::RefCell<Vec<(Mode, PathBuf)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A new folder each time: the last session's folder may still be being deleted.
+fn fresh_sealed_dir(mode: Mode) -> PathBuf {
+    static OPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    sealed_root().join(format!("{}-{}-{n}", mode.label(), std::process::id()))
+}
+
+/// Starts a sealed mode's browser ahead of time, in the folder its next setup will use,
+/// so opening the mode doesn't hold the window still. Does nothing for the others, or
+/// when that mode already has a browser waiting.
+pub fn warm(mode: Mode, rules: &Rc<Rules>) {
+    if !mode.sealed()
+        || RESERVED.with_borrow(|reserved| reserved.iter().any(|(held, _)| *held == mode))
+    {
+        return;
+    }
+    let profile = setup(mode, rules).profile;
+    let Some(dir) = profile.data_dir else {
+        return;
+    };
+    engine_system::prewarm(&dir, profile.smartscreen, profile.quiet_network);
+    RESERVED.with_borrow_mut(|reserved| reserved.push((mode, dir)));
+}
+
 pub fn setup(mode: Mode, rules: &Rc<Rules>) -> Setup {
     let check: engine_api::NavigationCheck = {
         let rules = rules.clone();
         Rc::new(move |url: &str| rules.check(mode, url))
     };
     let sealed_dir = mode.sealed().then(|| {
-        // A new folder each time: the last session's folder may still be being deleted.
-        static OPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        sealed_root().join(format!("{}-{}-{n}", mode.label(), std::process::id()))
+        RESERVED
+            .with_borrow_mut(|reserved| {
+                let index = reserved.iter().position(|(held, _)| *held == mode)?;
+                Some(reserved.remove(index).1)
+            })
+            .unwrap_or_else(|| fresh_sealed_dir(mode))
     });
     match mode {
         Mode::Everyday => Setup {

@@ -55,6 +55,11 @@ pub(crate) struct Shared {
     /// Addresses pages asked to open where a view couldn't be handed over, opened as
     /// plain new tabs in `pump`.
     popups: RefCell<Vec<String>>,
+    /// Downloads finished (address, where saved, whether it worked), for `pump`.
+    downloads: RefCell<Vec<(String, Option<std::path::PathBuf>, bool)>>,
+    /// Where each download under way is being saved (WebKit doesn't say when it ends).
+    #[cfg(target_os = "macos")]
+    download_paths: RefCell<HashMap<String, std::path::PathBuf>>,
     /// Tabs whose page is parsed: hide the site's ad boxes now, before it finishes.
     pub(crate) parsed: RefCell<Vec<TabId>>,
     /// Tabs whose page finished: look for generic ad boxes and the icon.
@@ -198,6 +203,28 @@ fn build_tab(
     if crate::profile::youtube_ads_blocked() {
         builder =
             builder.with_initialization_script_for_main_only(crate::profile::YOUTUBE_SCRIPT, false);
+    }
+    let done = Rc::downgrade(shared);
+    builder = builder.with_download_completed_handler(move |url, path, ok| {
+        let Some(shared) = done.upgrade() else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        let path = path.or_else(|| shared.download_paths.borrow_mut().remove(&url));
+        shared.downloads.borrow_mut().push((url, path, ok));
+        shared.wake();
+    });
+    // WebKit saves a download only with this handler: keep its place in Downloads and note
+    // it. (On Windows, Edge's own download bubble stays, so there's no handler there.)
+    #[cfg(target_os = "macos")]
+    {
+        let started = Rc::downgrade(shared);
+        builder = builder.with_download_started_handler(move |url, path| {
+            if let Some(shared) = started.upgrade() {
+                shared.download_paths.borrow_mut().insert(url, path.clone());
+            }
+            true
+        });
     }
     if let Some(url) = url {
         builder = builder.with_url(url.as_str());
@@ -715,7 +742,10 @@ impl SystemEngine {
         #[cfg(not(windows))]
         let _ = chrome;
         #[cfg(windows)]
-        let environment = profile.data_dir.is_none().then(|| chrome.environment());
+        let environment = match &profile.data_dir {
+            None => Some(chrome.environment()),
+            Some(dir) => crate::win::take_warm(dir),
+        };
         let suspend_after = profile.suspend_after;
         let (script_tx, script_rx) = mpsc::channel();
         #[cfg(target_os = "macos")]
@@ -738,6 +768,9 @@ impl SystemEngine {
             blocked: RefCell::default(),
             failed: RefCell::default(),
             popup_times: RefCell::default(),
+            downloads: RefCell::default(),
+            #[cfg(target_os = "macos")]
+            download_paths: RefCell::default(),
             profile,
             #[cfg(windows)]
             environment: RefCell::new(environment),
@@ -1230,6 +1263,11 @@ impl Engine for SystemEngine {
                 },
                 Err(error) => log::warn!("page asked to open `{url}`: {error}"),
             }
+        }
+        let downloads = std::mem::take(&mut *self.shared.downloads.borrow_mut());
+        for (url, path, ok) in downloads {
+            self.events
+                .push(EngineEvent::DownloadFinished { url, path, ok });
         }
         let closed = std::mem::take(&mut *self.shared.closed_by_page.borrow_mut());
         for tab in closed {

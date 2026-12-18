@@ -46,11 +46,11 @@ pub enum Tracking {
     Strict,
 }
 
-/// The script every frame gets: a page opens a window (`window.open`) only straight after
-/// a click or key press, as Chrome and Safari allow, so a page can't open a flood of them.
+/// The script every frame gets: a page opens windows (`window.open`) freely straight after
+/// a click or key press, and one other only, so a page can't open a flood of them.
 /// Links opened in new tabs aren't touched.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-pub const POPUP_SCRIPT: &str = "(()=>{try{const ua=navigator.userActivation;if(!ua)return;const open=window.open;window.open=function(){if(!ua.isActive)return null;return open.apply(this,arguments);};}catch(e){}})();";
+pub const POPUP_SCRIPT: &str = "(()=>{try{const ua=navigator.userActivation;if(!ua)return;let free=1;const open=window.open;window.open=function(){if(!ua.isActive){if(free<1)return null;free--;}return open.apply(this,arguments);};}catch(e){}})();";
 
 /// The script every page gets: tells sites, as the `Sec-GPC` header does, that the
 /// person doesn't want their data sold or shared (Global Privacy Control).
@@ -61,10 +61,19 @@ pub const PRIVACY_SCRIPT: &str = "try{Object.defineProperty(Navigator.prototype,
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub const YOUTUBE_SCRIPT: &str = include_str!("youtube.js");
 
-/// Whether to block YouTube's ads: on unless `RUST_BROWSER_ADBLOCK=0` turns ad blocking off.
+static ADS_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Settings turned ad blocking off (`false`) or on: tabs opened from now on follow it.
+pub fn set_ads_blocked(blocked: bool) {
+    ADS_ALLOWED.store(!blocked, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether to block YouTube's ads: on unless `RUST_BROWSER_ADBLOCK=0` or Settings turns ad
+/// blocking off.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub fn youtube_ads_blocked() -> bool {
-    !std::env::var("RUST_BROWSER_ADBLOCK").is_ok_and(|value| value == "0")
+    !ADS_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
+        && !std::env::var("RUST_BROWSER_ADBLOCK").is_ok_and(|value| value == "0")
 }
 
 /// How long hidden tabs wait before they're suspended, unless a mode says otherwise:

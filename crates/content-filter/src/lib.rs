@@ -17,6 +17,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime};
 
@@ -145,6 +146,19 @@ impl WebkitRules {
 const MAKE_WEBKIT_RULES: bool = cfg!(target_os = "macos");
 
 /// The blocking engine, or nothing until the lists are ready.
+/// Settings turned ad blocking off: every filter blocks and hides nothing until it's on.
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Turns ad blocking off (`true`) or on again, for every page from the next request on.
+pub fn set_paused(paused: bool) {
+    PAUSED.store(paused, Ordering::Relaxed);
+}
+
+/// Whether Settings turned ad blocking off.
+pub fn is_paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
+
 pub struct Filter {
     engine: Option<Engine>,
     fresh: Option<Receiver<(Vec<u8>, Option<String>)>>,
@@ -251,6 +265,9 @@ impl Filter {
 
     /// The lists as a WebKit content rule list, on macOS once they're ready.
     pub fn webkit_rules(&self) -> Option<WebkitRules> {
+        if is_paused() {
+            return None;
+        }
         self.webkit.clone()
     }
 
@@ -282,7 +299,7 @@ impl Filter {
     /// "script", "image", "stylesheet", "subdocument", "xmlhttprequest", "media", "font",
     /// "websocket", "ping" or "other". Pages themselves are never blocked.
     pub fn should_block(&self, url: &str, page_url: &str, kind: &str) -> bool {
-        let Some(engine) = &self.engine else {
+        let Some(engine) = self.engine.as_ref().filter(|_| !is_paused()) else {
             return false;
         };
         if kind == "document" {
@@ -297,7 +314,7 @@ impl Filter {
 
     /// The site's own hiding rules for a page, to inject as soon as it starts loading.
     pub fn page_resources(&self, url: &str) -> PageResources {
-        let Some(engine) = &self.engine else {
+        let Some(engine) = self.engine.as_ref().filter(|_| !is_paused()) else {
             return PageResources::default();
         };
         let found = engine.url_cosmetic_resources(url);
@@ -313,7 +330,7 @@ impl Filter {
     /// Selectors the generic rules hide among a page's classes and ids, from the JSON that
     /// [`COLLECT_SCRIPT`] returned.
     pub fn class_id_selectors(&self, url: &str, collected: &str) -> Vec<String> {
-        let Some(engine) = &self.engine else {
+        let Some(engine) = self.engine.as_ref().filter(|_| !is_paused()) else {
             return Vec::new();
         };
         let page = self.page_resources(url);

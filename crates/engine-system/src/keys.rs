@@ -36,6 +36,7 @@ pub(crate) fn shortcut_for_virtual_key(
         0xBB => "=", // VK_OEM_PLUS, the =/+ key
         0xBD | 0x6D => "-",
         0x6B => "+",
+        0xBC => ",", // VK_OEM_COMMA
         _ => return None,
     };
     Shortcut::for_key(key, ctrl, alt, shift)

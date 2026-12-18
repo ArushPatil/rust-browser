@@ -374,6 +374,10 @@ impl SelfTest {
                 Self::tab_row_clicks,
             ),
             (
+                "History, Bookmarks and Settings show, change and keep what's set",
+                Self::library,
+            ),
+            (
                 "Focus lockdown holds, shows the way out, and lets go only by it",
                 Self::lockdown,
             ),

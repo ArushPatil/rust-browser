@@ -487,3 +487,79 @@ pub(crate) fn load_extensions(webview: &WebView, dir: &std::path::Path) {
         }
     }
 }
+
+type Environment = webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
+
+thread_local! {
+    /// Sealed profiles whose WebView2 browser was started ahead of being needed, by
+    /// folder, with where its start reports.
+    static WARM: RefCell<Vec<(std::path::PathBuf, std::sync::mpsc::Receiver<Option<Environment>>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Starts a sealed profile's WebView2 browser in `dir` without waiting for it, so the mode
+/// that uses the folder opens at once. Starting it takes most of a second on its own, and
+/// would hold the window still for that long.
+pub fn prewarm(dir: &std::path::Path, smartscreen: bool, quiet_network: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2EnvironmentOptions,
+    };
+    use webview2_com::{
+        CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
+    };
+    if WARM.with_borrow(|warm| warm.iter().any(|(folder, _)| folder == dir)) {
+        return;
+    }
+    let options = CoreWebView2EnvironmentOptions::default();
+    // SAFETY: the options object is ours alone until it is handed over below.
+    unsafe {
+        options.set_additional_browser_arguments(crate::profile::browser_args(
+            smartscreen,
+            quiet_network,
+        ));
+        options.set_are_browser_extensions_enabled(false);
+    }
+    let options = ICoreWebView2EnvironmentOptions::from(options);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = std::time::Instant::now();
+    let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+        move |result, environment| {
+            match &result {
+                Ok(()) => log::info!(
+                    "a sealed WebView2 browser was ready ahead, after {} ms",
+                    started.elapsed().as_millis()
+                ),
+                Err(error) => log::warn!("starting a sealed browser ahead: {error}"),
+            }
+            let _ = tx.send(result.ok().and(environment));
+            Ok(())
+        },
+    ));
+    let folder = windows::core::HSTRING::from(dir.as_os_str());
+    // SAFETY: plain COM call on the interface thread; the handler keeps what it needs.
+    let asked = unsafe {
+        CreateCoreWebView2EnvironmentWithOptions(
+            windows::core::PCWSTR::null(),
+            &folder,
+            &options,
+            &handler,
+        )
+    };
+    match asked {
+        Ok(()) => WARM.with_borrow_mut(|warm| warm.push((dir.to_owned(), rx))),
+        Err(error) => log::warn!("starting a sealed browser ahead: {error}"),
+    }
+}
+
+/// The browser started ahead in `dir`, waiting for it if it isn't up yet (as starting it
+/// afresh would), so the folder never gets two starts with different settings.
+pub(crate) fn take_warm(dir: &std::path::Path) -> Option<Environment> {
+    let rx = WARM.with_borrow_mut(|warm| {
+        let index = warm.iter().position(|(folder, _)| folder == dir)?;
+        Some(warm.remove(index).1)
+    })?;
+    match rx.try_recv() {
+        Ok(environment) => environment,
+        Err(_) => webview2_com::wait_with_pump(rx).ok().flatten(),
+    }
+}

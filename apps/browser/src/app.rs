@@ -58,8 +58,6 @@ struct Asleep {
 
 /// How often the browser looks after background tabs.
 const TIDY_EVERY: Duration = Duration::from_secs(30);
-/// How long the interface gets to start moving before a new mode's engine starts.
-const OPEN_AFTER: Duration = Duration::from_millis(60);
 /// The longest the old mode stays up waiting for the new mode's page to draw.
 const HANDOFF_WAIT: Duration = Duration::from_millis(800);
 /// The longest the page waits for the interface to redraw in one row before moving up.
@@ -158,6 +156,8 @@ struct Space {
     sleep_after: Option<Duration>,
     /// When each tab was last reloaded by itself after its page's process stopped.
     reloaded: HashMap<u64, Instant>,
+    /// Downloads finished in this mode's engine, for the browser to take.
+    finished: Vec<(String, Option<std::path::PathBuf>, bool)>,
     /// Tabs closed in this mode, newest last, to reopen with Ctrl+Shift+T. Gone when
     /// the mode closes.
     closed: Vec<Asleep>,
@@ -193,6 +193,7 @@ fn new_space(
         asleep: HashMap::new(),
         sleep_after: setup.sleep_after,
         reloaded: HashMap::new(),
+        finished: Vec::new(),
         closed: Vec::new(),
     })
 }
@@ -523,6 +524,9 @@ impl Space {
                         self.load_instead(tab, &url, block);
                     }
                 }
+                EngineEvent::DownloadFinished { url, path, ok } => {
+                    self.finished.push((url, path, ok));
+                }
                 _ => {}
             }
         }
@@ -612,13 +616,16 @@ struct Running {
     pub(crate) lock_test_keys: Vec<crate::lockdown::Press>,
     /// The self-test's stand-in for the password prompt, which would wait for a person.
     pub(crate) lock_fake_answer: Option<platform::Verification>,
-    /// A mode that isn't open yet, asked for: the interface shows the switch starting
-    /// first, then the mode's engine starts (which holds this thread for a moment).
-    pub(crate) opening: Option<(Mode, Instant)>,
     /// A sheet covers the whole window, so the interface view does too.
     pub(crate) overlay: bool,
     /// Where Everyday's open tabs are written down; `None` keeps nothing (self-tests).
     pub(crate) session_path: Option<std::path::PathBuf>,
+    pub(crate) settings: crate::settings::Settings,
+    pub(crate) downloads: crate::downloads::Downloads,
+    /// The page over the browser showing (History, Settings...), and its search.
+    pub(crate) panel: Option<(ui::Panel, String)>,
+    /// Rows last sent to that page, for the self-test.
+    pub(crate) panel_rows: usize,
     /// What was last written there, and when it was last looked at.
     session_written: String,
     session_saved: Option<Instant>,
@@ -783,8 +790,144 @@ impl Running {
         }
     }
 
+    /// Shows a download in its folder (`reveal`) or opens it, if the file is still there.
+    fn open_download(&mut self, index: usize, reveal: bool) {
+        let Some(path) = self
+            .downloads
+            .items()
+            .get(index)
+            .filter(|item| item.exists())
+            .and_then(|item| item.path.clone())
+        else {
+            self.send_panel();
+            return;
+        };
+        let started = if reveal {
+            platform::reveal_file(&path)
+        } else {
+            platform::open_file(&path)
+        };
+        if !started {
+            log::warn!("couldn't hand a download to the system");
+        }
+    }
+
+    /// Puts the settings to work: the search engine (unless the policy picked one) and ad
+    /// blocking.
+    pub(crate) fn apply_settings(&self) {
+        if !self.rules.search_engine_locked {
+            crate::address::set_search_engine(self.settings.search_engine.unwrap_or_default());
+        }
+        content_filter::set_paused(!self.settings.block_ads);
+        engine_system::set_ads_blocked(self.settings.block_ads);
+    }
+
+    /// Sends the page over the browser (History, Settings...) what it shows.
+    pub(crate) fn send_panel(&mut self) {
+        let Some((panel, query)) = self.panel.clone() else {
+            return;
+        };
+        let site = |url: &str| {
+            crate::history::bare(url)
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let keeps = keeps_bookmarks(self.space.mode);
+        let history = if keeps && panel == ui::Panel::History {
+            self.history
+                .recent(&query, 300)
+                .into_iter()
+                .map(|entry| ui::PanelRow {
+                    url: entry.url.clone(),
+                    title: entry.title.clone(),
+                    site: site(&entry.url),
+                    when: entry.last,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let bookmarks = if keeps && panel == ui::Panel::Bookmarks {
+            self.bookmarks
+                .items()
+                .iter()
+                .map(|item| ui::PanelRow {
+                    url: item.url.clone(),
+                    title: item.title.clone(),
+                    site: site(&item.url),
+                    when: 0,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let downloads = if keeps && panel == ui::Panel::Downloads {
+            self.downloads
+                .items()
+                .iter()
+                .map(|item| ui::DownloadRow {
+                    name: item.name(),
+                    site: site(&item.url),
+                    when: item.when,
+                    ok: item.ok,
+                    exists: item.exists(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let view = ui::PanelView {
+            panel,
+            query,
+            keeps_nothing: !keeps,
+            history,
+            bookmarks,
+            downloads,
+            settings: ui::SettingsView {
+                search_engine: crate::address::search_engine(),
+                search_engine_locked: self.rules.search_engine_locked,
+                suggestions: self.settings.suggestions,
+                restore_tabs: self.settings.restore_tabs,
+                block_ads: self.settings.block_ads,
+                focus_lockdown: self.settings.focus_lockdown,
+                version: env!("CARGO_PKG_VERSION"),
+                data_folder: platform::data_dir()
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_default(),
+            },
+        };
+        self.panel_rows = view.history.len() + view.bookmarks.len() + view.downloads.len();
+        match serde_json::to_string(&view) {
+            Ok(json) => self.chrome.run_script(&format!(
+                "window.ui && window.ui.panel && window.ui.panel({json});"
+            )),
+            Err(error) => log::warn!("the page's data: {error}"),
+        }
+    }
+
+    /// Puts downloads that finished in Everyday or Focus on the Downloads page; Bank and
+    /// Private keep no list.
+    fn record_downloads(&mut self) {
+        let mut changed = false;
+        for space in std::iter::once(&mut self.space).chain(self.parked.iter_mut()) {
+            for (url, path, ok) in space.finished.drain(..) {
+                log::info!("download finished (saved: {ok})");
+                if keeps_bookmarks(space.mode) {
+                    self.downloads.record(url, path, ok);
+                    changed = true;
+                }
+            }
+        }
+        if changed && self.panel.is_some() {
+            self.send_panel();
+        }
+    }
+
     fn pump(&mut self) {
         here("Running::pump");
+        self.record_downloads();
         for space in &mut self.parked {
             space.pump_parked(&self.rules);
         }
@@ -815,6 +958,9 @@ impl Running {
                     .push_back(ui::Command::for_shortcut(shortcut)),
                 EngineEvent::Fullscreen(on) => self.set_fullscreen(on),
                 EngineEvent::LoadFailed { tab, url } => self.secure_version_failed(tab, &url),
+                EngineEvent::DownloadFinished { url, path, ok } => {
+                    self.space.finished.push((url, path, ok));
+                }
                 EngineEvent::NavigationBlocked { tab, url, reason } => {
                     let action = match self.rules.take_block(&url) {
                         Some(block @ (Block::Upgrade | Block::Strip)) => {
@@ -1638,21 +1784,8 @@ impl Running {
 
     fn open_mode(&mut self, mode: Mode) {
         if mode == self.space.mode {
-            self.opening = None;
             return;
         }
-        let parked = self.parked.iter().any(|space| space.mode == mode);
-        if !parked && self.opening.is_none_or(|(asked, _)| asked != mode) {
-            // Starting an engine takes this thread for a moment: move the mode switch's
-            // glass first, so the switch is seen to start at once.
-            let name = serde_json::to_string(&mode).unwrap_or_default();
-            self.chrome.run_script(&format!(
-                "window.ui && window.ui.going && window.ui.going({name});"
-            ));
-            self.opening = Some((mode, Instant::now()));
-            return;
-        }
-        self.opening = None;
         let next = match self.parked.iter().position(|space| space.mode == mode) {
             Some(index) => self.parked.remove(index),
             None => match new_space(
@@ -1756,6 +1889,9 @@ impl Running {
         let Some(path) = self.session_path.clone() else {
             return;
         };
+        if !self.settings.restore_tabs {
+            return;
+        }
         if !now
             && self
                 .session_saved
@@ -2091,6 +2227,13 @@ impl Running {
             C::ZoomOut => self.zoom(Some(false)),
             C::ZoomReset => self.zoom(None),
             C::SwitchMode { mode } => self.switch_mode(mode),
+            C::Warm { mode } => {
+                let open =
+                    mode == self.space.mode || self.parked.iter().any(|space| space.mode == mode);
+                if !open && self.rules.enabled(mode) {
+                    modes::warm(mode, &self.rules);
+                }
+            }
             C::OpenInEveryday { url } => {
                 let url = Url::parse(&url)
                     .ok()
@@ -2143,6 +2286,66 @@ impl Running {
                 }
             }
             C::LockIn => self.enter_lockdown(),
+            C::OpenPanel { panel } => {
+                let query = match &self.panel {
+                    Some((showing, query)) if *showing == panel => query.clone(),
+                    _ => String::new(),
+                };
+                self.panel = Some((panel, query));
+                self.send_panel();
+            }
+            C::PanelSearch { text } => {
+                if let Some((_, query)) = self.panel.as_mut() {
+                    *query = text.chars().take(200).collect();
+                    self.send_panel();
+                }
+            }
+            C::ClosePanel => self.panel = None,
+            C::OpenFromPanel { url } => {
+                if let Ok(url) = Url::parse(&url)
+                    && matches!(url.scheme(), "http" | "https")
+                {
+                    self.open_new_tab(Some(url));
+                }
+            }
+            C::RemoveHistory { url } => {
+                self.history.remove(&url);
+                self.send_panel();
+            }
+            C::ClearHistory { hours } => {
+                let gone = self.history.clear_recent(hours.map(|hours| hours * 3600));
+                log::info!("history: {gone} pages forgotten");
+                self.send_panel();
+            }
+            C::RemoveBookmark { url } => {
+                self.bookmarks.remove(&url);
+                self.shown = None;
+                self.send_panel();
+            }
+            C::RevealDownload { index } => self.open_download(index, true),
+            C::OpenDownload { index } => self.open_download(index, false),
+            C::RemoveDownload { index } => {
+                self.downloads.remove(index);
+                self.send_panel();
+            }
+            C::ClearDownloads => {
+                self.downloads.clear();
+                self.send_panel();
+            }
+            C::ChangeSetting { name, value } => {
+                let locked = name == "searchEngine" && self.rules.search_engine_locked;
+                if !locked && self.settings.change(&name, &value) {
+                    self.apply_settings();
+                    if name == "restoreTabs"
+                        && !self.settings.restore_tabs
+                        && let Some(path) = &self.session_path
+                    {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    self.shown = None;
+                }
+                self.send_panel();
+            }
             C::Overlay { on } => {
                 if on != self.overlay {
                     self.overlay = on;
@@ -2189,6 +2392,7 @@ impl Running {
             && !crate::suggest::looks_like_address(&text)
             && !text.trim().is_empty()
             && text.len() <= 200
+            && self.settings.suggestions
             && std::env::var("RUST_BROWSER_SUGGEST").map_or(true, |value| value != "0");
         self.suggest_query = text;
         if remote_ok {
@@ -2351,6 +2555,7 @@ impl Running {
                     .map(|at| at.saturating_duration_since(Instant::now()).as_secs() + 1),
             }),
             lock_sequence: crate::lockdown::sequence_text(),
+            focus_lockdown: self.settings.focus_lockdown,
         };
         // Nothing to draw while the interface is hidden; it gets the state when it's back.
         if !self.fullscreen && self.shown.as_ref() != Some(&state) {
@@ -2603,11 +2808,16 @@ impl App {
             url: None,
             action: None,
         });
+        let settings = crate::settings::Settings::load();
         let mut running = Running {
+            settings,
             filter,
             clipboard: ClipboardGuard::new(rules.clipboard_lifetime),
             bank_gate: BankGate::new(rules.bank_lock),
             bookmarks: crate::bookmarks::Bookmarks::load(),
+            downloads: crate::downloads::Downloads::load(),
+            panel: None,
+            panel_rows: 0,
             history: crate::history::History::load(),
             remote: None,
             suggest_query: String::new(),
@@ -2622,7 +2832,6 @@ impl App {
             lock_wait: Duration::from_secs(60),
             lock_test_keys: Vec::new(),
             lock_fake_answer: None,
-            opening: None,
             overlay: false,
             session_path: if self.selftest.is_some() || self.exit_when_ready {
                 None
@@ -2668,9 +2877,10 @@ impl App {
             "startup: Everyday ready in {} ms",
             began.elapsed().as_millis()
         );
+        running.apply_settings();
         running.relayout();
         let start = self.start.take();
-        if start.is_some() || running.restore_session() == 0 {
+        if start.is_some() || !running.settings.restore_tabs || running.restore_session() == 0 {
             running.open_new_tab(start);
         }
         log::info!(
@@ -2838,22 +3048,13 @@ impl ApplicationHandler<UserEvent> for App {
             running.pump();
             running.sync_interface();
         }
-        // A mode asked for that isn't open yet starts once the interface has moved.
-        let opening = running.opening.map(|(mode, at)| {
-            let due = at + OPEN_AFTER;
-            if now >= due {
-                running.open_mode(mode);
-                running.sync_interface();
-            }
-            due.max(now + Duration::from_millis(5))
-        });
         // Lockdown reads its keys often, and counts down a wait by the second.
         let locked = running.lockdown.is_some().then(|| {
             running.check_lockdown();
             running.sync_interface();
             now + Duration::from_millis(100)
         });
-        let wake = [clipboard, focus, test, room, showing, locked, opening]
+        let wake = [clipboard, focus, test, room, showing, locked]
             .into_iter()
             .flatten()
             .fold(

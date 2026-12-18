@@ -14,6 +14,66 @@ pub const HEIGHT: f64 = 84.0;
 /// does. The strip appears with the second tab.
 pub const COMPACT_HEIGHT: f64 = 52.0;
 
+/// The pages over the browser: History, Bookmarks, Downloads, Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Panel {
+    History,
+    Bookmarks,
+    Downloads,
+    Settings,
+}
+
+/// What a page over the browser shows, sent with `window.ui.panel(...)`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelView {
+    pub panel: Panel,
+    pub query: String,
+    /// Bank and Private keep no history, bookmarks or downloads: the page says so.
+    pub keeps_nothing: bool,
+    pub history: Vec<PanelRow>,
+    pub bookmarks: Vec<PanelRow>,
+    pub downloads: Vec<DownloadRow>,
+    pub settings: SettingsView,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelRow {
+    pub url: String,
+    pub title: String,
+    /// The site, as people say it (`github.com`).
+    pub site: String,
+    /// When it was last visited, in seconds since 1970 (0 for bookmarks).
+    pub when: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadRow {
+    pub name: String,
+    pub site: String,
+    pub when: u64,
+    pub ok: bool,
+    /// The file is still where it was saved.
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    pub search_engine: crate::address::SearchEngine,
+    /// An organisation's policy picked the search engine; it can't be changed here.
+    pub search_engine_locked: bool,
+    pub suggestions: bool,
+    pub restore_tabs: bool,
+    pub block_ads: bool,
+    pub focus_lockdown: bool,
+    pub version: &'static str,
+    pub data_folder: String,
+}
+
 /// What the interface page asks the browser to do.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -58,6 +118,10 @@ pub enum Command {
     SwitchMode {
         mode: Mode,
     },
+    /// The pointer reached a mode on the switch: start its engine if it isn't open.
+    Warm {
+        mode: Mode,
+    },
     /// Open an address a mode wouldn't open in Everyday instead.
     OpenInEveryday {
         url: String,
@@ -83,6 +147,47 @@ pub enum Command {
     },
     /// Lock the window in for the rest of the Focus session already running.
     LockIn,
+    /// Show the History, Bookmarks, Downloads or Settings page.
+    OpenPanel {
+        panel: Panel,
+    },
+    /// The page's search box (History) holds `text`.
+    PanelSearch {
+        text: String,
+    },
+    /// The page was closed.
+    ClosePanel,
+    /// Open `url` from a page (History, Bookmarks) in a new tab.
+    OpenFromPanel {
+        url: String,
+    },
+    RemoveHistory {
+        url: String,
+    },
+    /// Forget the pages visited in the last `hours` (all of them for none).
+    ClearHistory {
+        #[serde(default)]
+        hours: Option<u64>,
+    },
+    RemoveBookmark {
+        url: String,
+    },
+    /// Show a downloaded file in its folder, or open it.
+    RevealDownload {
+        index: usize,
+    },
+    OpenDownload {
+        index: usize,
+    },
+    RemoveDownload {
+        index: usize,
+    },
+    ClearDownloads,
+    /// A setting on the Settings page changed.
+    ChangeSetting {
+        name: String,
+        value: serde_json::Value,
+    },
     /// Bookmark the page showing, or remove its bookmark.
     ToggleBookmark,
     /// A sheet over the whole window opened (`on`) or closed: the interface view covers
@@ -145,6 +250,18 @@ impl Command {
                 mode: Mode::Private,
             },
             S::Bookmark => Self::ToggleBookmark,
+            S::History => Self::OpenPanel {
+                panel: Panel::History,
+            },
+            S::Downloads => Self::OpenPanel {
+                panel: Panel::Downloads,
+            },
+            S::Bookmarks => Self::OpenPanel {
+                panel: Panel::Bookmarks,
+            },
+            S::Settings => Self::OpenPanel {
+                panel: Panel::Settings,
+            },
         }
     }
 
@@ -255,6 +372,8 @@ pub struct State {
     pub lockdown: Option<LockView>,
     /// How to leave lockdown early, for the warning before it starts.
     pub lock_sequence: &'static str,
+    /// Settings say Focus sessions lock in by default.
+    pub focus_lockdown: bool,
     /// Whether the page showing is bookmarked; `None` hides the star (no web page, or a
     /// mode that keeps nothing).
     pub bookmarked: Option<bool>,
@@ -531,6 +650,7 @@ mod tests {
             focus_plan: None,
             lockdown: None,
             lock_sequence: "",
+            focus_lockdown: false,
             bookmarked: None,
             frameless: true,
             maximized: false,

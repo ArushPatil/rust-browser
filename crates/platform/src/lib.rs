@@ -629,6 +629,59 @@ pub fn mib(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
 }
 
+/// Shows `path` selected in its folder (File Explorer, Finder). Returns whether the
+/// file manager started.
+pub fn reveal_file(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        path.parent().is_some_and(|folder| {
+            std::process::Command::new("xdg-open")
+                .arg(folder)
+                .spawn()
+                .is_ok()
+        })
+    }
+}
+
+/// Opens `path` with the app the system uses for it, as double-clicking it would.
+pub fn open_file(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("\"{}\"", path.display()))
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(path).spawn().is_ok()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -59,6 +59,17 @@ impl Bookmarks {
         self.items.iter().any(|item| item.url == url)
     }
 
+    /// Removes `url`'s bookmark. Returns whether there was one.
+    pub fn remove(&mut self, url: &str) -> bool {
+        let before = self.items.len();
+        self.items.retain(|item| item.url != url);
+        let removed = self.items.len() != before;
+        if removed {
+            self.save();
+        }
+        removed
+    }
+
     /// Adds `url`, or removes it if it was there. Returns whether it's bookmarked now.
     pub fn toggle(&mut self, url: &str, title: &str) -> bool {
         if !can_bookmark(url) {

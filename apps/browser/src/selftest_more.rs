@@ -45,6 +45,8 @@ pub(super) struct Visual {
     worst_on: f32,
     worst_off: f32,
     from: Option<Mode>,
+    /// Whether the pointer has been moved onto the next mode (as it is before a click).
+    hovered: bool,
 }
 
 fn label(mode: Mode) -> &'static str {
@@ -219,6 +221,7 @@ impl SelfTest {
     /// Switches through all twelve pairs of the four modes by clicking the mode switch,
     /// recording each, and checks for white flashes, empty windows and long freezes.
     pub(super) fn mode_switch_pictures(&mut self, r: &mut Running) -> Progress {
+        const HOVER: &str = "document.querySelector('#modes button[data-mode=\"MODE\"]').dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));";
         const PICK: &str = "window.ui.forceMotion(); document.querySelector('#modes button[data-mode=\"MODE\"]').dispatchEvent(new MouseEvent('click', { detail: 0, bubbles: true }));";
         if self.count == 0 && self.stage == 0 && self.text.is_empty() {
             // Everyday with three tabs (so its tab strip shows), Bank's window recordable.
@@ -263,6 +266,12 @@ impl SelfTest {
         let target = SWITCHES[self.count];
         match self.stage {
             0 => {
+                if !self.visual.hovered {
+                    // A person's pointer crosses the mode before it clicks.
+                    self.visual.hovered = true;
+                    r.chrome
+                        .run_script(&HOVER.replace("MODE", &label(target).to_lowercase()));
+                }
                 if self.mark.elapsed() < Duration::from_millis(700) {
                     return Progress::Wait;
                 }
@@ -284,6 +293,7 @@ impl SelfTest {
                 };
                 r.chrome.run_script(&PICK.replace("MODE", name));
                 self.visual.done_ms = None;
+                self.visual.hovered = false;
                 self.stage = 2;
                 self.mark = Instant::now();
                 Progress::Wait
@@ -910,6 +920,155 @@ impl SelfTest {
 
     /// Focus lockdown: the window locks, the ways out are refused, mashing keys shows the
     /// way out, and typing it (then the password step) lets go and ends the session.
+    /// The library pages: History lists a page just visited and forgets it on request,
+    /// a bookmark comes off, the search engine changes and changes back, and the page
+    /// draws its rows and goes away again.
+    pub(super) fn library(&mut self, r: &mut Running) -> Progress {
+        const COUNT: &str = "window.ipc.postMessage(JSON.stringify({ cmd: 'probe', text: \
+            (document.getElementById('library').hidden ? 'hidden ' : 'shown ') + \
+            document.querySelectorAll('#lib-list .row').length }));";
+        let wanted = "n=library";
+        match self.stage {
+            0 => {
+                if r.space.mode != Mode::Everyday {
+                    r.run(ui::Command::SwitchMode {
+                        mode: Mode::Everyday,
+                    });
+                    return Progress::Wait;
+                }
+                r.open_new_tab(Some(self.url("/page?n=library")));
+                self.stage = 1;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 => {
+                let loaded = Self::active_url(r).contains(wanted)
+                    && Self::active_info(r)
+                        .is_some_and(|i| i.load == Some(engine_api::LoadState::Complete));
+                if !loaded {
+                    return if self.after(10) {
+                        Progress::Fail("the page to find in History never loaded".into())
+                    } else {
+                        Progress::Wait
+                    };
+                }
+                r.run(ui::Command::ToggleBookmark);
+                r.run(ui::Command::OpenPanel {
+                    panel: ui::Panel::History,
+                });
+                r.probe = None;
+                self.stage = 2;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            2 if self.after(1) => {
+                if r.panel_rows == 0 {
+                    return Progress::Fail(
+                        "History listed nothing after a page was visited".into(),
+                    );
+                }
+                if r.history.recent(wanted, 5).is_empty() {
+                    return Progress::Fail("the page just visited isn't in History".into());
+                }
+                r.chrome.run_script(COUNT);
+                self.stage = 3;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            3 => {
+                let Some(text) = r.probe.take() else {
+                    return if self.after(5) {
+                        Progress::Fail("the History page didn't answer".into())
+                    } else {
+                        Progress::Wait
+                    };
+                };
+                let rows: usize = text
+                    .rsplit(' ')
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0);
+                if !text.starts_with("shown") || rows == 0 {
+                    return Progress::Fail(format!(
+                        "the History page didn't draw its rows ({text})"
+                    ));
+                }
+                self.saved.0 = rows;
+                let url = r.history.recent(wanted, 1)[0].url.clone();
+                r.run(ui::Command::RemoveHistory { url: url.clone() });
+                if !r.history.recent(wanted, 5).is_empty() {
+                    return Progress::Fail("removing a page left it in History".into());
+                }
+                let marked = r.bookmarks.contains(&url);
+                if !marked {
+                    return Progress::Fail("Ctrl+D didn't bookmark the page".into());
+                }
+                r.run(ui::Command::RemoveBookmark { url: url.clone() });
+                if r.bookmarks.contains(&url) {
+                    return Progress::Fail("removing a bookmark left it there".into());
+                }
+                for (value, engine) in [
+                    ("bing", crate::address::SearchEngine::Bing),
+                    ("google", crate::address::SearchEngine::Google),
+                ] {
+                    r.run(ui::Command::ChangeSetting {
+                        name: "searchEngine".into(),
+                        value: serde_json::json!(value),
+                    });
+                    if crate::address::search_engine() != engine {
+                        return Progress::Fail(format!(
+                            "choosing {value} in Settings didn't change the search engine"
+                        ));
+                    }
+                }
+                r.run(ui::Command::OpenPanel {
+                    panel: ui::Panel::Settings,
+                });
+                r.run(ui::Command::ClearHistory { hours: Some(1) });
+                r.run(ui::Command::OpenPanel {
+                    panel: ui::Panel::History,
+                });
+                if r.panel_rows != 0 {
+                    return Progress::Fail(format!(
+                        "clearing the last hour left {} pages in History",
+                        r.panel_rows
+                    ));
+                }
+                r.run(ui::Command::ClosePanel);
+                r.chrome
+                    .run_script("document.querySelector('#lib-side .done').click();");
+                self.stage = 4;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            4 if self.after(1) => {
+                r.probe = None;
+                r.chrome.run_script(COUNT);
+                self.stage = 5;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            5 => {
+                let Some(text) = r.probe.take() else {
+                    return if self.after(5) {
+                        Progress::Fail("the window didn't answer after Done".into())
+                    } else {
+                        Progress::Wait
+                    };
+                };
+                if !text.starts_with("hidden") {
+                    return Progress::Fail("Done didn't close the History page".into());
+                }
+                r.run(ui::Command::CloseTab { id: None });
+                Progress::Pass(format!(
+                    "History drew {} rows, forgot a page, cleared the last hour; a bookmark came off; the search engine changed and changed back",
+                    self.saved.0
+                ))
+            }
+            _ => Progress::Wait,
+        }
+    }
+
     pub(super) fn lockdown(&mut self, r: &mut Running) -> Progress {
         fn locked_screen(r: &Running) -> bool {
             #[cfg(target_os = "macos")]
