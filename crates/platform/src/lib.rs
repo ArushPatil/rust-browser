@@ -313,6 +313,86 @@ pub fn hide_from_capture(window: isize, hide: bool) -> bool {
     }
 }
 
+/// A key that went down while lockdown was on, as the system saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockKey {
+    /// A letter in upper case, or a key's name: `Escape`, `Tab`, `F1`..`F24`, `Meta`
+    /// (the Windows key), `Control`, `Shift`, `Alt`, `Command`, or `Other`.
+    pub key: String,
+    /// Ctrl, or Command on the Mac.
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    /// The key was swallowed so the system didn't act on it.
+    pub blocked: bool,
+}
+
+/// Keys seen while lockdown is on, waiting to be read.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) static LOCK_KEYS: std::sync::Mutex<Vec<LockKey>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn push_lock_key(key: LockKey) {
+    if let Ok(mut keys) = LOCK_KEYS.lock()
+        && keys.len() < 256
+    {
+        keys.push(key);
+    }
+}
+
+/// Turns off (or back on) the system's own ways of leaving the app while Focus lockdown
+/// runs: on Windows the Windows key, Alt+Tab, Alt+Esc, Ctrl+Esc, Ctrl+Shift+Esc and
+/// Alt+F4; on the Mac the Dock, the menu bar, app switching, Force Quit, logging out and
+/// Command+Q/W/H/M. Ctrl+Alt+Delete and the power button always work. Every key that goes
+/// down meanwhile is kept for [`take_lock_keys`]. Call it on the main thread. Returns
+/// whether it took.
+pub fn lockdown(on: bool) -> bool {
+    #[cfg(windows)]
+    {
+        windows_impl::lockdown(on)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac_impl::lockdown(on)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = on;
+        false
+    }
+}
+
+/// The keys that went down since last asked, while lockdown is on.
+pub fn take_lock_keys() -> Vec<LockKey> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        LOCK_KEYS
+            .lock()
+            .map(|mut keys| std::mem::take(&mut *keys))
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Vec::new()
+    }
+}
+
+/// For the self-test: presses keys the way a keyboard does, from another thread, so
+/// they pass through the system and lockdown's key watch. Each chord is held together,
+/// then let go. Keys are Windows virtual-key codes. Only on Windows.
+pub fn press_keys_for_test(chords: Vec<Vec<u16>>) -> bool {
+    #[cfg(windows)]
+    {
+        windows_impl::press_keys(chords);
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = chords;
+        false
+    }
+}
+
 /// A picture of part of the screen, cut down by keeping every `step`th pixel each way.
 /// Pixels are `[r, g, b]`, row by row from the top left.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -374,6 +374,10 @@ impl SelfTest {
                 Self::tab_row_clicks,
             ),
             (
+                "Focus lockdown holds, shows the way out, and lets go only by it",
+                Self::lockdown,
+            ),
+            (
                 "Bank's activity log is signed and in order",
                 Self::activity_log,
             ),

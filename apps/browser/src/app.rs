@@ -23,7 +23,7 @@ use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::raw_window_handle::HasWindowHandle;
-use winit::window::{Fullscreen, ResizeDirection, Window, WindowId};
+use winit::window::{Fullscreen, ResizeDirection, Window, WindowId, WindowLevel};
 
 use crate::modes::{self, BankLock, Block, ClipboardGuard, Mode, Rules};
 use crate::tabs::{Tabs, zoom_step};
@@ -598,6 +598,20 @@ struct Running {
     remote_answers: usize,
     /// The kinds of the rows last sent to the interface, in order (for the self-test).
     pub(crate) suggest_kinds: Vec<&'static str>,
+    /// Focus lockdown, while it runs.
+    pub(crate) lockdown: Option<crate::lockdown::Lockdown>,
+    /// The password prompt's answer for leaving lockdown, put here from another thread.
+    lock_answer: Arc<Mutex<Option<platform::Verification>>>,
+    /// Where the system has no password prompt: when lockdown lets go anyway.
+    pub(crate) lock_release: Option<Instant>,
+    /// How long that wait is (shorter in the self-test).
+    pub(crate) lock_wait: Duration,
+    /// Key presses the self-test makes up, read as if the system saw them.
+    pub(crate) lock_test_keys: Vec<crate::lockdown::Press>,
+    /// The self-test's stand-in for the password prompt, which would wait for a person.
+    pub(crate) lock_fake_answer: Option<platform::Verification>,
+    /// A sheet covers the whole window, so the interface view does too.
+    pub(crate) overlay: bool,
     /// Where Everyday's open tabs are written down; `None` keeps nothing (self-tests).
     pub(crate) session_path: Option<std::path::PathBuf>,
     /// What was last written there, and when it was last looked at.
@@ -702,6 +716,8 @@ impl Running {
         let size = self.main.inner_size();
         let list = if self.fullscreen {
             0
+        } else if self.overlay {
+            size.height
         } else {
             (f64::from(self.suggest_height) * self.main.scale_factor()).round() as u32
         };
@@ -714,20 +730,20 @@ impl Running {
         // While the list shows, only the toolbar and the list's card cover the page.
         let scale = self.main.scale_factor();
         let px = |v: u32| (f64::from(v) * scale).round() as u32;
-        let shape =
-            self.suggest_card
-                .filter(|_| list > 0)
-                .map(|[x, y, w, h]| engine_system::Shape {
-                    width: size.width,
-                    bar: self.chrome_height(),
-                    card: Bounds {
-                        x: px(x) as i32,
-                        y: px(y) as i32,
-                        width: px(w),
-                        height: px(h),
-                    },
-                    radius: px(14),
-                });
+        let shape = self
+            .suggest_card
+            .filter(|_| list > 0 && !self.overlay)
+            .map(|[x, y, w, h]| engine_system::Shape {
+                width: size.width,
+                bar: self.chrome_height(),
+                card: Bounds {
+                    x: px(x) as i32,
+                    y: px(y) as i32,
+                    width: px(w),
+                    height: px(h),
+                },
+                radius: px(14),
+            });
         if shape != self.chrome_shape {
             self.chrome_shape = shape;
             self.chrome.set_shape(shape);
@@ -749,8 +765,11 @@ impl Running {
             return;
         }
         self.fullscreen = on;
-        self.main
-            .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        // Lockdown already fills the screen, and must stay that way.
+        if self.lockdown.is_none() {
+            self.main
+                .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        }
         self.chrome.set_visible(!on);
         self.relayout();
         if !on {
@@ -1796,6 +1815,152 @@ impl Running {
         count
     }
 
+    /// Locks the window in for the rest of the Focus session: full screen, on top, with
+    /// the system's ways out turned off.
+    pub(crate) fn enter_lockdown(&mut self) {
+        if self.lockdown.is_some() || self.space.mode != Mode::Focus || !self.rules.focus.blocking()
+        {
+            return;
+        }
+        self.lockdown = Some(crate::lockdown::Lockdown::new());
+        self.lock_release = None;
+        self.notice = None;
+        self.overlay = false;
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowExtMacOS;
+            self.main.set_simple_fullscreen(true);
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.main.set_fullscreen(Some(Fullscreen::Borderless(None)));
+        self.main.set_window_level(WindowLevel::AlwaysOnTop);
+        if !platform::lockdown(true) {
+            log::warn!("lockdown: the system keys for leaving couldn't be turned off");
+        }
+        self.main.focus_window();
+        self.relayout();
+        self.shown = None;
+        log::info!("Focus lockdown on");
+    }
+
+    /// Lets the window go again.
+    pub(crate) fn exit_lockdown(&mut self, why: &str) {
+        if self.lockdown.take().is_none() {
+            return;
+        }
+        platform::lockdown(false);
+        self.lock_release = None;
+        self.main.set_window_level(WindowLevel::Normal);
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowExtMacOS;
+            self.main.set_simple_fullscreen(false);
+        }
+        #[cfg(not(target_os = "macos"))]
+        if !self.fullscreen {
+            self.main.set_fullscreen(None);
+        }
+        self.relayout();
+        self.shown = None;
+        log::info!("Focus lockdown off: {why}");
+    }
+
+    /// A try at leaving lockdown that isn't the way out.
+    fn lock_tried(&mut self) {
+        if let Some(lock) = self.lockdown.as_mut() {
+            lock.tried_to_leave(Instant::now());
+        }
+    }
+
+    /// Reads the keys pressed during lockdown, asks for the password once the way out is
+    /// typed, and lets go when it's confirmed or the Focus session ends.
+    pub(crate) fn check_lockdown(&mut self) {
+        if self.lockdown.is_none() {
+            return;
+        }
+        if !self.rules.focus.blocking() || self.space.mode != Mode::Focus {
+            self.exit_lockdown("the Focus session ended");
+            return;
+        }
+        let now = Instant::now();
+        let mut presses: Vec<crate::lockdown::Press> = platform::take_lock_keys()
+            .into_iter()
+            .map(|key| crate::lockdown::Press {
+                key: key.key,
+                ctrl: key.ctrl,
+                shift: key.shift,
+                alt: key.alt,
+                blocked: key.blocked,
+            })
+            .collect();
+        presses.append(&mut self.lock_test_keys);
+        let Some(lock) = self.lockdown.as_mut() else {
+            return;
+        };
+        let mut unlock = false;
+        for press in &presses {
+            if lock.key(press, now) == crate::lockdown::Outcome::Unlock {
+                unlock = true;
+            }
+        }
+        if lock
+            .way_shown
+            .is_some_and(|at| now.duration_since(at) >= Duration::from_secs(12))
+        {
+            lock.way_shown = None;
+        }
+        if unlock && !lock.verifying && self.lock_release.is_none() {
+            lock.verifying = true;
+            let answer = self.lock_answer.clone();
+            let waker = self.waker.clone();
+            if let Some(fake) = self.lock_fake_answer.take() {
+                if let Ok(mut slot) = answer.lock() {
+                    *slot = Some(fake);
+                }
+            } else {
+                platform::verify_user(
+                    native_handle(&self.main),
+                    "Leave Focus lockdown in Oxide",
+                    Box::new(move |verification| {
+                        if let Ok(mut slot) = answer.lock() {
+                            *slot = Some(verification);
+                        }
+                        waker();
+                    }),
+                );
+            }
+            log::info!("lockdown: way out typed; asking for the password");
+        }
+        let answer = self
+            .lock_answer
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(answer) = answer {
+            if let Some(lock) = self.lockdown.as_mut() {
+                lock.verifying = false;
+            }
+            match answer {
+                platform::Verification::Verified => {
+                    self.rules.end_focus();
+                    self.exit_lockdown("the way out was typed and the password confirmed");
+                    return;
+                }
+                platform::Verification::NotSetUp => {
+                    self.lock_release = Some(now + self.lock_wait);
+                    log::info!("lockdown: no password prompt here; letting go after a wait");
+                }
+                platform::Verification::NotConfirmed => {
+                    log::info!("lockdown: the password wasn't confirmed");
+                }
+            }
+        }
+        if self.lock_release.is_some_and(|at| now >= at) {
+            self.rules.end_focus();
+            self.exit_lockdown("the way out was typed and the wait ran out");
+        }
+    }
+
     fn activate(&mut self, id: u64) {
         if self.space.tabs.set_active(id) {
             self.notice = None;
@@ -1808,6 +1973,15 @@ impl Running {
     fn run(&mut self, command: ui::Command) -> bool {
         use ui::Command as C;
         let active = self.space.tabs.active().copied();
+        if self.lockdown.is_some() {
+            // Closing Focus's last tab would close Focus, so it counts as leaving.
+            let last_tab =
+                matches!(command, C::CloseTab { .. }) && self.space.tabs.iter().count() <= 1;
+            if command.leaves_lockdown() || last_tab {
+                self.lock_tried();
+                return true;
+            }
+        }
         match command {
             C::BarsDrawn { compact } => {
                 if compact && self.compacting.is_some() {
@@ -1932,7 +2106,11 @@ impl Running {
             }
             C::DismissNotice => self.notice = None,
             C::EndFocus => self.rules.end_focus(),
-            C::StartFocus { minutes, pomodoro } => {
+            C::StartFocus {
+                minutes,
+                pomodoro,
+                lockdown,
+            } => {
                 if minutes.is_none() && !pomodoro {
                     self.rules.start_focus();
                 } else {
@@ -1941,6 +2119,19 @@ impl Running {
                         minutes: minutes.unwrap_or(plan.minutes),
                         pomodoro,
                     });
+                }
+                if lockdown {
+                    self.enter_lockdown();
+                }
+            }
+            C::LockIn => self.enter_lockdown(),
+            C::Overlay { on } => {
+                if on != self.overlay {
+                    self.overlay = on;
+                    if on {
+                        self.close_suggestions();
+                    }
+                    self.relayout();
                 }
             }
             C::ToggleBookmark => {
@@ -2132,6 +2323,16 @@ impl Running {
                 .then(|| self.rules.focus.round())
                 .flatten(),
             focus_plan: (self.space.mode == Mode::Focus).then(|| self.rules.focus.plan()),
+            lockdown: self.lockdown.as_ref().map(|lock| ui::LockView {
+                progress: lock.progress(),
+                length: crate::lockdown::SEQUENCE.len(),
+                way: lock.way_shown.map(|_| crate::lockdown::sequence_text()),
+                verifying: lock.verifying,
+                wait: self
+                    .lock_release
+                    .map(|at| at.saturating_duration_since(Instant::now()).as_secs() + 1),
+            }),
+            lock_sequence: crate::lockdown::sequence_text(),
         };
         // Nothing to draw while the interface is hidden; it gets the state when it's back.
         if !self.fullscreen && self.shown.as_ref() != Some(&state) {
@@ -2397,6 +2598,13 @@ impl App {
             chrome_shape: None,
             remote_answers: 0,
             suggest_kinds: Vec::new(),
+            lockdown: None,
+            lock_answer: Arc::default(),
+            lock_release: None,
+            lock_wait: Duration::from_secs(60),
+            lock_test_keys: Vec::new(),
+            lock_fake_answer: None,
+            overlay: false,
             session_path: if self.selftest.is_some() || self.exit_when_ready {
                 None
             } else {
@@ -2465,6 +2673,7 @@ impl App {
         running.take_remote_suggestions();
         running.history.save_if_due();
         running.save_session(false);
+        running.check_lockdown();
         if let Some(error) = running.fatal.take() {
             self.error = Some(error);
             event_loop.exit();
@@ -2610,7 +2819,13 @@ impl ApplicationHandler<UserEvent> for App {
             running.pump();
             running.sync_interface();
         }
-        let wake = [clipboard, focus, test, room, showing]
+        // Lockdown reads its keys often, and counts down a wait by the second.
+        let locked = running.lockdown.is_some().then(|| {
+            running.check_lockdown();
+            running.sync_interface();
+            now + Duration::from_millis(100)
+        });
+        let wake = [clipboard, focus, test, room, showing, locked]
             .into_iter()
             .flatten()
             .fold(
@@ -2633,6 +2848,11 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         };
         match event {
+            WindowEvent::CloseRequested if running.lockdown.is_some() => {
+                running.lock_tried();
+                running.sync_interface();
+                return;
+            }
             WindowEvent::CloseRequested => {
                 running.save_session(true);
                 event_loop.exit();

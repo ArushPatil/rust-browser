@@ -14,6 +14,7 @@ mod bookmarks;
 mod focus;
 mod frames;
 mod history;
+mod lockdown;
 mod modes;
 mod policy;
 mod session;

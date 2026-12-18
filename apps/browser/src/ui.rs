@@ -77,9 +77,19 @@ pub enum Command {
         minutes: Option<u32>,
         #[serde(default)]
         pomodoro: bool,
+        /// Lock the window in until the session ends (after the warning was confirmed).
+        #[serde(default)]
+        lockdown: bool,
     },
+    /// Lock the window in for the rest of the Focus session already running.
+    LockIn,
     /// Bookmark the page showing, or remove its bookmark.
     ToggleBookmark,
+    /// A sheet over the whole window opened (`on`) or closed: the interface view covers
+    /// the page while it shows.
+    Overlay {
+        on: bool,
+    },
     /// Someone is typing in the address bar: send suggestions for `text`.
     Suggest {
         text: String,
@@ -138,6 +148,23 @@ impl Command {
         }
     }
 
+    /// Whether the command would leave Focus lockdown, or the window, so it is refused
+    /// while lockdown runs.
+    pub fn leaves_lockdown(&self) -> bool {
+        matches!(
+            self,
+            Self::SwitchMode { .. }
+                | Self::EndFocus
+                | Self::StartFocus { .. }
+                | Self::OpenInEveryday { .. }
+                | Self::WindowClose
+                | Self::WindowMinimize
+                | Self::WindowMaximize
+                | Self::WindowDrag
+                | Self::WindowResize { .. }
+        )
+    }
+
     pub fn parse(message: &str) -> Option<Self> {
         match serde_json::from_str(message) {
             Ok(command) => Some(command),
@@ -147,6 +174,21 @@ impl Command {
             }
         }
     }
+}
+
+/// Focus lockdown as the toolbar shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockView {
+    /// Letters of the way out typed right so far, of `length`.
+    pub progress: usize,
+    pub length: usize,
+    /// How to leave, while someone mashing keys is being shown it.
+    pub way: Option<&'static str>,
+    /// The password prompt is up.
+    pub verifying: bool,
+    /// Seconds left before unlocking, where the system has no password prompt to show.
+    pub wait: Option<u64>,
 }
 
 /// One tab in the tab strip.
@@ -209,6 +251,10 @@ pub struct State {
     pub focus_round: Option<u32>,
     /// The plan the next session runs with, for the Focus menu's ticks.
     pub focus_plan: Option<crate::focus::Plan>,
+    /// Focus lockdown, while it runs.
+    pub lockdown: Option<LockView>,
+    /// How to leave lockdown early, for the warning before it starts.
+    pub lock_sequence: &'static str,
     /// Whether the page showing is bookmarked; `None` hides the star (no web page, or a
     /// mode that keeps nothing).
     pub bookmarked: Option<bool>,
@@ -483,6 +529,8 @@ mod tests {
             focus_break: false,
             focus_round: None,
             focus_plan: None,
+            lockdown: None,
+            lock_sequence: "",
             bookmarked: None,
             frameless: true,
             maximized: false,

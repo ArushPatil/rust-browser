@@ -374,3 +374,89 @@ pub fn show_error(title: &str, text: &str) {
         eprintln!("{title}: {text}");
     }
 }
+
+// ---- Focus lockdown ----
+
+thread_local! {
+    /// The key watch while lockdown is on.
+    static MONITOR: std::cell::RefCell<Option<Retained<objc2::runtime::AnyObject>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn lock_key(event: &objc2_app_kit::NSEvent) -> crate::LockKey {
+    let flags = event.modifierFlags();
+    let ctrl = flags.contains(NSEventModifierFlags::Command);
+    let shift = flags.contains(NSEventModifierFlags::Shift);
+    let alt = flags.contains(NSEventModifierFlags::Option);
+    let code = event.keyCode();
+    let typed = event
+        .charactersIgnoringModifiers()
+        .map(|text| text.to_string())
+        .unwrap_or_default();
+    let key = match code {
+        53 => "Escape".to_owned(),
+        48 => "Tab".to_owned(),
+        _ if typed.len() == 1 && typed.as_bytes()[0].is_ascii_alphabetic() => {
+            typed.to_ascii_uppercase()
+        }
+        _ => "Other".to_owned(),
+    };
+    // Command+Q/W/H/M/Tab would leave; Command+Shift+letter is the way out being typed,
+    // which the page shouldn't get either.
+    let blocked = ctrl
+        && (matches!(key.as_str(), "Q" | "W" | "H" | "M" | "Tab") || (shift && key.len() == 1));
+    crate::LockKey {
+        key,
+        ctrl,
+        shift,
+        alt,
+        blocked,
+    }
+}
+
+pub fn lockdown(on: bool) -> bool {
+    use objc2_app_kit::{NSApplicationPresentationOptions as P, NSEvent, NSEventMask};
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    if on {
+        // A valid set: the Dock hidden makes the rest allowed.
+        app.setPresentationOptions(
+            P::HideDock
+                | P::HideMenuBar
+                | P::DisableProcessSwitching
+                | P::DisableForceQuit
+                | P::DisableSessionTermination
+                | P::DisableHideApplication,
+        );
+        let installed = MONITOR.with(|slot| slot.borrow().is_some());
+        if !installed {
+            let block = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+                // SAFETY: AppKit hands the monitor a live event for this call.
+                let key = lock_key(unsafe { event.as_ref() });
+                let blocked = key.blocked;
+                crate::push_lock_key(key);
+                if blocked {
+                    std::ptr::null_mut()
+                } else {
+                    event.as_ptr()
+                }
+            });
+            // SAFETY: the block returns the event or null, as a local monitor must.
+            let monitor = unsafe {
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block)
+            };
+            MONITOR.with(|slot| *slot.borrow_mut() = monitor);
+        }
+        true
+    } else {
+        if let Some(monitor) = MONITOR.with(|slot| slot.borrow_mut().take()) {
+            // SAFETY: the monitor came from `addLocalMonitorForEventsMatchingMask_handler`.
+            unsafe { NSEvent::removeMonitor(&monitor) };
+        }
+        // What simple full screen set, which puts back the rest when it ends.
+        app.setPresentationOptions(P::HideDock | P::HideMenuBar);
+        true
+    }
+}

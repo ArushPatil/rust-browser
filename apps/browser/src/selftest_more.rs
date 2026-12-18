@@ -35,6 +35,8 @@ const SWITCHES: [Mode; 12] = [
 /// Scratch for the steps that record the screen.
 #[derive(Default)]
 pub(super) struct Visual {
+    /// When the switch under way was first done, in ms after the click.
+    done_ms: Option<u128>,
     recorder: Option<Recorder>,
     /// Whether this system can record the screen at all.
     can_record: Option<bool>,
@@ -281,6 +283,7 @@ impl SelfTest {
                     Mode::Private => "private",
                 };
                 r.chrome.run_script(&PICK.replace("MODE", name));
+                self.visual.done_ms = None;
                 self.stage = 2;
                 self.mark = Instant::now();
                 Progress::Wait
@@ -292,6 +295,9 @@ impl SelfTest {
                     && r.handoff.is_none()
                     && r.space.system.revealed()
                     && r.compacting.is_none();
+                if done && self.visual.done_ms.is_none() {
+                    self.visual.done_ms = Some(self.mark.elapsed().as_millis());
+                }
                 if !done && self.mark.elapsed() < Duration::from_secs(8) {
                     return Progress::Wait;
                 }
@@ -338,17 +344,18 @@ impl SelfTest {
                             ));
                         }
                         self.visual.lines.push(format!(
-                            "{pair} settled {} ms, still {} ms, flash {:.1}%",
+                            "{pair} done {} ms, settled {} ms, still {} ms, flash {:.1}%",
+                            self.visual.done_ms.unwrap_or_default(),
                             found.settled_ms,
                             found.longest_still_ms,
                             flash * 100.0
                         ));
                         log::info!("{pair}: {}", Self::describe(&found));
                     }
-                    None => self
-                        .visual
-                        .lines
-                        .push(format!("{pair} in {} ms", self.mark.elapsed().as_millis())),
+                    None => self.visual.lines.push(format!(
+                        "{pair} done in {} ms",
+                        self.visual.done_ms.unwrap_or_default()
+                    )),
                 }
                 self.count += 1;
                 self.stage = 0;
@@ -893,6 +900,171 @@ impl SelfTest {
                     return Progress::Fail(
                         "a double-click on the tab row's empty end opened no tab".into(),
                     );
+                }
+                Progress::Wait
+            }
+            _ => Progress::Wait,
+        }
+    }
+
+    /// Focus lockdown: the window locks, the ways out are refused, mashing keys shows the
+    /// way out, and typing it (then the password step) lets go and ends the session.
+    pub(super) fn lockdown(&mut self, r: &mut Running) -> Progress {
+        fn locked_screen(r: &Running) -> bool {
+            #[cfg(target_os = "macos")]
+            {
+                use winit::platform::macos::WindowExtMacOS;
+                r.main.simple_fullscreen()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                r.main.fullscreen().is_some()
+            }
+        }
+        fn chord(letter: char) -> crate::lockdown::Press {
+            crate::lockdown::Press {
+                key: letter.to_string(),
+                ctrl: true,
+                shift: true,
+                alt: false,
+                blocked: false,
+            }
+        }
+        match self.stage {
+            0 => {
+                if r.space.mode != Mode::Focus {
+                    r.run(ui::Command::SwitchMode { mode: Mode::Focus });
+                    return Progress::Wait;
+                }
+                r.run(ui::Command::StartFocus {
+                    minutes: Some(25),
+                    pomodoro: false,
+                    lockdown: true,
+                });
+                self.stage = 1;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            1 if self.after(1) => {
+                if r.lockdown.is_none() {
+                    return Progress::Fail(
+                        "starting Focus with lockdown didn't lock the window".into(),
+                    );
+                }
+                if !locked_screen(r) {
+                    return Progress::Fail("lockdown didn't fill the screen".into());
+                }
+                for command in [
+                    ui::Command::WindowClose,
+                    ui::Command::WindowMinimize,
+                    ui::Command::SwitchMode {
+                        mode: Mode::Everyday,
+                    },
+                    ui::Command::EndFocus,
+                ] {
+                    r.run(command);
+                }
+                self.stage = 2;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            2 if self.after(1) => {
+                if r.lockdown.is_none()
+                    || r.space.mode != Mode::Focus
+                    || !r.rules.focus.blocking()
+                    || r.main.is_minimized() == Some(true)
+                {
+                    return Progress::Fail(
+                        "closing, minimizing, switching mode or ending Focus got out of lockdown"
+                            .into(),
+                    );
+                }
+                for _ in 0..6 {
+                    r.lock_test_keys.push(crate::lockdown::Press {
+                        key: "Escape".into(),
+                        ctrl: false,
+                        shift: false,
+                        alt: false,
+                        blocked: false,
+                    });
+                }
+                self.stage = 3;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            3 => {
+                let shown = r
+                    .lockdown
+                    .as_ref()
+                    .is_some_and(|lock| lock.way_shown.is_some());
+                if !shown {
+                    if self.after(3) {
+                        return Progress::Fail("mashing Escape didn't show the way out".into());
+                    }
+                    return Progress::Wait;
+                }
+                // The test machine has no password prompt anyone can answer: stand in for
+                // it with "none set up", which lets go after a short wait.
+                r.lock_fake_answer = Some(platform::Verification::NotSetUp);
+                r.lock_wait = Duration::from_secs(2);
+                #[cfg(windows)]
+                {
+                    // Real key presses, through the same keyboard hook a person's go through.
+                    let chords = crate::lockdown::SEQUENCE
+                        .bytes()
+                        .map(|letter| vec![0x11, 0x10, u16::from(letter)])
+                        .collect();
+                    platform::press_keys_for_test(chords);
+                    self.saved.0 = 1;
+                }
+                #[cfg(not(windows))]
+                {
+                    r.lock_test_keys
+                        .extend(crate::lockdown::SEQUENCE.chars().map(chord));
+                    self.saved.0 = 0;
+                }
+                self.stage = 4;
+                self.mark = Instant::now();
+                Progress::Wait
+            }
+            4 => {
+                let typed = r
+                    .lockdown
+                    .as_ref()
+                    .is_none_or(|lock| lock.progress() > 0 || lock.verifying)
+                    || r.lock_release.is_some();
+                if !typed && self.saved.0 == 1 && self.after(6) {
+                    // The keyboard hook saw nothing: say so, and type it the other way.
+                    self.saved.0 = 2;
+                    r.lock_test_keys
+                        .extend(crate::lockdown::SEQUENCE.chars().map(chord));
+                }
+                if r.lockdown.is_none() {
+                    if r.rules.focus.blocking() {
+                        return Progress::Fail("lockdown let go but Focus kept running".into());
+                    }
+                    if locked_screen(r) {
+                        return Progress::Fail(
+                            "lockdown let go but the window stayed full screen".into(),
+                        );
+                    }
+                    let how = match self.saved.0 {
+                        1 => "typed with real key presses",
+                        2 => {
+                            "real key presses weren't seen by the keyboard watch here, so typed directly"
+                        }
+                        _ => "typed directly",
+                    };
+                    return Progress::Pass(format!(
+                        "locked; close, minimize, mode switch and End were refused; mashing showed the way out; the way out ({how}) let go after the password step in {} ms",
+                        self.mark.elapsed().as_millis()
+                    ));
+                }
+                if self.after(20) {
+                    return Progress::Fail(format!(
+                        "typing the way out didn't let go (progress {})",
+                        r.lockdown.as_ref().map_or(0, |lock| lock.progress())
+                    ));
                 }
                 Progress::Wait
             }

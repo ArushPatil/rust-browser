@@ -609,3 +609,167 @@ pub(crate) fn grab_screen(
         grab
     }
 }
+
+// ---- Focus lockdown ----
+
+mod lock {
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+    use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+        VIRTUAL_KEY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, SetWindowsHookExW,
+        UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+
+    use crate::LockKey;
+
+    /// The keyboard hook while lockdown is on (0 when off). Set and read on the main
+    /// thread, which also runs the hook.
+    static HOOK: AtomicIsize = AtomicIsize::new(0);
+    static CTRL: AtomicBool = AtomicBool::new(false);
+    static SHIFT: AtomicBool = AtomicBool::new(false);
+
+    fn name(vk: u32) -> String {
+        match vk {
+            0x41..=0x5A => char::from(vk as u8).to_string(),
+            0x1B => "Escape".into(),
+            0x09 => "Tab".into(),
+            0x20 => "Space".into(),
+            0x5B | 0x5C => "Meta".into(),
+            0x70..=0x87 => format!("F{}", vk - 0x6F),
+            0x11 | 0xA2 | 0xA3 => "Control".into(),
+            0x10 | 0xA0 | 0xA1 => "Shift".into(),
+            0x12 | 0xA4 | 0xA5 => "Alt".into(),
+            _ => "Other".into(),
+        }
+    }
+
+    unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && lparam.0 != 0 {
+            // SAFETY: for WH_KEYBOARD_LL, lparam points at a KBDLLHOOKSTRUCT for this call.
+            let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            let message = wparam.0 as u32;
+            let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+            let up = message == WM_KEYUP || message == WM_SYSKEYUP;
+            let key = name(info.vkCode);
+            if key == "Control" && (down || up) {
+                CTRL.store(down, Ordering::Relaxed);
+            }
+            if key == "Shift" && (down || up) {
+                SHIFT.store(down, Ordering::Relaxed);
+            }
+            if down {
+                let alt = info.flags.0 & LLKHF_ALTDOWN.0 != 0;
+                let ctrl = CTRL.load(Ordering::Relaxed);
+                let shift = SHIFT.load(Ordering::Relaxed);
+                let blocked = match key.as_str() {
+                    "Meta" => true,
+                    "Tab" => alt,
+                    "Escape" => alt || ctrl,
+                    "F4" | "Space" => alt,
+                    // The way out is typed with Ctrl+Shift held; the page doesn't get it.
+                    letter if letter.len() == 1 => ctrl && shift,
+                    _ => false,
+                };
+                crate::push_lock_key(LockKey {
+                    key: key.clone(),
+                    ctrl,
+                    shift,
+                    alt,
+                    blocked,
+                });
+                if blocked {
+                    return LRESULT(1);
+                }
+            } else if up && key == "Meta" {
+                return LRESULT(1);
+            }
+        }
+        // SAFETY: passes the event on, as every hook must.
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    pub fn lockdown(on: bool) -> bool {
+        let current = HOOK.load(Ordering::Relaxed);
+        if on {
+            if current != 0 {
+                return true;
+            }
+            CTRL.store(false, Ordering::Relaxed);
+            SHIFT.store(false, Ordering::Relaxed);
+            // SAFETY: the hook procedure lives for the program; this thread runs a
+            // message loop, which low-level hooks need.
+            let made = unsafe {
+                let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+                SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), module, 0)
+            };
+            match made {
+                Ok(hook) => {
+                    HOOK.store(hook.0 as isize, Ordering::Relaxed);
+                    true
+                }
+                Err(error) => {
+                    log::warn!("lockdown key watch: {error}");
+                    false
+                }
+            }
+        } else {
+            if current != 0 {
+                // SAFETY: the hook was made by `SetWindowsHookExW` above and is removed once.
+                unsafe {
+                    let _ = UnhookWindowsHookEx(HHOOK(current as *mut core::ffi::c_void));
+                }
+                HOOK.store(0, Ordering::Relaxed);
+            }
+            true
+        }
+    }
+
+    fn key_input(vk: u16, up: bool) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: 0,
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        KEYBD_EVENT_FLAGS(0)
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    pub fn press_keys(chords: Vec<Vec<u16>>) {
+        let _ = std::thread::Builder::new()
+            .name("test keys".into())
+            .spawn(move || {
+                for chord in chords {
+                    let mut inputs: Vec<INPUT> =
+                        chord.iter().map(|&vk| key_input(vk, false)).collect();
+                    inputs.extend(chord.iter().rev().map(|&vk| key_input(vk, true)));
+                    for input in inputs {
+                        // SAFETY: one well-formed keyboard input at a time.
+                        unsafe {
+                            SendInput(&[input], size_of::<INPUT>() as i32);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+            });
+    }
+
+    use std::mem::size_of;
+}
+
+pub use lock::{lockdown, press_keys};

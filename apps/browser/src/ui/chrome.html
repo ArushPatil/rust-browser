@@ -381,6 +381,45 @@
   /* ---------- Focus menu: a card like the suggestion list's, under the timer ---------- */
   #menu { padding: 5px 0 0; }
   #menu[hidden] { display: none; }
+  /* A sheet over the whole window: the lockdown warning, the way out of it. */
+  #sheet {
+    position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
+    background: var(--chrome);
+  }
+  #sheet[hidden] { display: none; }
+  #sheet-card {
+    width: min(440px, calc(100vw - 48px)); padding: 26px 26px 18px; border-radius: 22px;
+    background: var(--surface); box-shadow: inset 0 0 0 .5px var(--card-rim), var(--specular), 0 18px 50px rgba(0, 0, 0, .18);
+    color: var(--label); text-align: left;
+  }
+  #sheet-card .glyph {
+    width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center;
+    background: var(--accent); color: var(--on-accent); margin-bottom: 14px;
+  }
+  #sheet-card .glyph svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  #sheet-card h2 { font-size: 20px; font-weight: 650; letter-spacing: -.02em; line-height: 1.25; margin: 0 0 6px; }
+  #sheet-card p { font-size: 13.5px; line-height: 1.45; color: var(--label-2); margin: 0 0 12px; }
+  #sheet-card ul { margin: 0 0 14px; padding: 0 0 0 18px; font-size: 13px; line-height: 1.5; color: var(--label-2); }
+  #sheet-card .way {
+    border-radius: 12px; background: var(--fill-1); padding: 11px 13px; margin: 0 0 16px;
+    font-size: 13px; line-height: 1.45; color: var(--label-2);
+  }
+  #sheet-card .way b { display: block; color: var(--label); font-size: 14px; font-weight: 600; margin: 2px 0; }
+  #sheet-card .dots { display: flex; gap: 6px; margin: 8px 0 2px; }
+  #sheet-card .dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--fill-3); }
+  #sheet-card .dots i.done { background: var(--accent); }
+  #sheet-card .hold {
+    position: relative; overflow: hidden; width: 100%; height: 44px; border-radius: 12px;
+    background: var(--fill-2); color: var(--label); font-size: 14px; font-weight: 600;
+  }
+  #sheet-card .hold .fill { position: absolute; inset: 0; background: var(--accent); transform-origin: 0 50%; transform: scaleX(0); }
+  #sheet-card .hold .lbl { position: relative; }
+  #sheet-card .hold.full .lbl, #sheet-card .hold.going .lbl { color: var(--on-accent); }
+  #sheet-card .ghost { width: 100%; height: 34px; margin-top: 6px; border-radius: 10px; color: var(--accent); font-size: 13.5px; }
+  #sheet-card .ghost:hover { background: var(--fill-1); }
+  body.locked #lights, body.locked #modes, body.locked #focus-button, body.locked #w-close {
+    visibility: hidden; pointer-events: none;
+  }
   #menu-card {
     width: 264px; background: var(--surface); border-radius: 14px; padding: 5px;
     box-shadow: inset 0 0 0 .5px var(--card-rim), var(--specular); transform-origin: 100% 0;
@@ -507,6 +546,7 @@
   </div>
   <div id="suggest" hidden><div id="rows" role="listbox"></div></div>
   <div id="menu" hidden><div id="menu-card" role="menu" aria-label="Focus timer"></div></div>
+  <div id="sheet" hidden><div id="sheet-card" role="dialog" aria-modal="true"></div></div>
 <script>
 "use strict";
 (() => {
@@ -1061,8 +1101,13 @@
       $("focus-button").textContent = "Start";
       $("focus-button").dataset.cmd = "start_focus";
     }
+    if (state.lockdown && !state.focusBreak) {
+      $("focus-label").textContent = "Locked in · " + (state.focusMinutes || 0) + " min";
+      focus.title = "Locked in until this Focus session ends";
+    }
     if (state.mode !== "focus") closeMenu();
     else if (!menuEl.hidden) buildMenu();
+    renderLock();
 
     fitNotice();
     fitHint();
@@ -1134,6 +1179,23 @@
     pomo.dataset.key = "pomodoro";
     pomo.addEventListener("click", () => startFocus(null, true));
     menuCard.append(pomo);
+    const sepLock = document.createElement("div");
+    sepLock.className = "sep";
+    menuCard.append(sepLock);
+    const lockText = state.focusMinutes && !state.focusBreak
+      ? "Lock in until this session ends…"
+      : plan.pomodoro ? "Lock in for a pomodoro round…" : "Lock in for " + plan.minutes + " minutes…";
+    const lockRow = menuItem("<span></span>", false, "lock");
+    lockRow.setAttribute("role", "menuitem");
+    lockRow.lastChild.textContent = lockText;
+    lockRow.dataset.key = "lock";
+    lockRow.addEventListener("click", () => {
+      const running = state.focusMinutes && !state.focusBreak;
+      lockSheet(running, plan, () => send(running
+        ? { cmd: "lock_in" }
+        : { cmd: "start_focus", minutes: plan.minutes, pomodoro: plan.pomodoro, lockdown: true }));
+    });
+    menuCard.append(lockRow);
     if (state.focusMinutes) {
       const sep2 = document.createElement("div");
       sep2.className = "sep";
@@ -1149,7 +1211,7 @@
     }
   }
   function openMenu() {
-    if (!state || state.mode !== "focus") return;
+    if (!state || state.mode !== "focus" || state.lockdown) return;
     closeSuggest();
     buildMenu();
     menuEl.hidden = false;
@@ -1162,6 +1224,127 @@
     sendHeight();
     const first = menuCard.querySelector(".item.on") || menuCard.querySelector(".item");
     if (first) first.focus();
+  }
+  // ---- Sheets over the whole window ----
+  const sheetEl = $("sheet"), sheetCard = $("sheet-card");
+  const LOCK_GLYPH = '<div class="glyph"><svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"/></svg></div>';
+  let sheetKind = null;
+  function openSheet(kind) {
+    closeMenu();
+    closeSuggest();
+    const was = !sheetEl.hidden;
+    sheetKind = kind;
+    sheetCard.textContent = "";
+    sheetEl.hidden = false;
+    if (!was) {
+      send({ cmd: "overlay", on: true });
+      animate(sheetCard, [{ opacity: 0, transform: "scale(.94)" }, { opacity: 1, transform: "none" }], "bouncy");
+    }
+    return sheetCard;
+  }
+  function closeSheet() {
+    if (sheetEl.hidden) return;
+    sheetEl.hidden = true;
+    sheetKind = null;
+    send({ cmd: "overlay", on: false });
+  }
+  function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text != null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+  // The warning before lockdown, with a button that has to be held down to go on.
+  function lockSheet(running, plan, go) {
+    const card = openSheet("warn");
+    card.insertAdjacentHTML("beforeend", LOCK_GLYPH);
+    const mac = /Mac/.test(navigator.platform);
+    card.append(el("h2", running ? "Lock in until this session ends?"
+      : plan.pomodoro ? "Lock in for a pomodoro round?" : "Lock in for " + plan.minutes + " minutes?"));
+    card.append(el("p", "Oxide will fill your screen and stay on top until the timer ends. You can still use your tabs and the address bar."));
+    const list = el("ul");
+    list.append(el("li", "Window buttons, the mode switch and End are hidden."));
+    list.append(el("li", mac ? "The Dock, the menu bar, app switching and ⌘Q stop working."
+      : "Alt+Tab, the Windows key and Alt+F4 stop working."));
+    if (!mac) list.append(el("li", "Ctrl+Alt+Delete still works if something goes wrong."));
+    card.append(list);
+    const way = el("div", "To leave early:", "way");
+    way.append(el("b", state.lockSequence || ""));
+    way.append(document.createTextNode(mac ? "then confirm with Touch ID or your Mac's password."
+      : "then confirm with Windows Hello (your PIN, face or fingerprint)."));
+    card.append(way);
+    const hold = el("button", null, "hold");
+    hold.append(el("span", null, "fill"), el("span", "Hold to Lock In", "lbl"));
+    const fill = hold.firstChild;
+    const HOLD_MS = 1500;
+    let began = 0, raf = 0;
+    const step = (t) => {
+      const p = Math.min(1, (t - began) / HOLD_MS);
+      fill.style.transform = "scaleX(" + p + ")";
+      if (p >= 1) {
+        hold.classList.add("full");
+        raf = 0;
+        closeSheet();
+        go();
+        return;
+      }
+      raf = requestAnimationFrame(step);
+    };
+    const press = (e) => {
+      if (raf || (e.type === "keydown" && e.key !== " " && e.key !== "Enter") || e.repeat) return;
+      e.preventDefault();
+      began = performance.now();
+      hold.classList.add("going");
+      raf = requestAnimationFrame(step);
+    };
+    const release = () => {
+      if (!raf) return;
+      cancelAnimationFrame(raf);
+      raf = 0;
+      hold.classList.remove("going");
+      fill.animate([{ transform: fill.style.transform }, { transform: "scaleX(0)" }], { duration: 220, easing: "ease-out" });
+      fill.style.transform = "scaleX(0)";
+    };
+    hold.addEventListener("pointerdown", press);
+    hold.addEventListener("keydown", press);
+    for (const type of ["pointerup", "pointerleave", "pointercancel", "keyup", "blur"]) hold.addEventListener(type, release);
+    card.append(hold);
+    const cancel = el("button", "Cancel", "ghost");
+    cancel.addEventListener("click", closeSheet);
+    card.append(cancel);
+    hold.focus();
+  }
+  // While locked in: the way out when someone is looking for it, the password step,
+  // or the wait where there's no password prompt.
+  function renderLock() {
+    const lock = state.lockdown;
+    document.body.classList.toggle("locked", !!lock);
+    const kind = !lock ? null : lock.wait != null ? "wait" : lock.verifying ? "verify" : lock.way ? "way" : null;
+    if (!kind) {
+      if (sheetKind === "way" || sheetKind === "verify" || sheetKind === "wait") closeSheet();
+      return;
+    }
+    if (lock && sheetKind === "warn") closeSheet();
+    const card = sheetKind === kind ? sheetCard : openSheet(kind);
+    card.textContent = "";
+    card.insertAdjacentHTML("beforeend", LOCK_GLYPH);
+    if (kind === "way") {
+      card.append(el("h2", "Looking for the way out?"));
+      card.append(el("p", "You're locked in until this Focus session ends. To leave early:"));
+      const way = el("div", null, "way");
+      way.append(el("b", lock.way));
+      const dots = el("div", null, "dots");
+      for (let i = 0; i < lock.length; i++) dots.append(el("i", null, i < lock.progress ? "done" : ""));
+      way.append(dots);
+      card.append(way);
+      card.append(el("p", "Then confirm it's you. This goes away by itself."));
+    } else if (kind === "verify") {
+      card.append(el("h2", "Confirm it's you"));
+      card.append(el("p", "Confirm with your password, PIN or fingerprint to leave lockdown. Cancel it to stay locked in."));
+    } else {
+      card.append(el("h2", "Unlocking in " + lock.wait + " s"));
+      card.append(el("p", "This computer has no password prompt Oxide can use, so leaving lockdown takes a minute. Focus ends when it unlocks."));
+    }
   }
   function closeMenu() {
     if (menuEl.hidden) return;
