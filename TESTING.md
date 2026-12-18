@@ -82,7 +82,13 @@ number) runs the normal browser under a cap of your choosing.
 
 ## Everyday features
 
-- Search goes to Google (a company can pick Bing or DuckDuckGo in the policy file).
+- Search goes to Google. Settings can pick Bing or DuckDuckGo (a company's policy file
+  can fix the choice).
+- The ⋯ button at the right end of the toolbar opens History, Bookmarks, Downloads and
+  Settings. History groups pages by day, searches them, and forgets one page, the last
+  hour, today or everything. Downloads has Show in folder and Open. Settings has the
+  search engine, suggestions while typing, reopening last session's tabs, ad blocking,
+  and locking in by default when a Focus session starts. Escape or Done closes it.
 - The address field shows a lock on encrypted (https) sites and "Not secure" on http ones.
 - The star in the address field, or Ctrl+D, bookmarks a page; bookmarks show as tiles on
   the new tab page. Bank and Private keep no bookmarks.
@@ -141,7 +147,22 @@ number) runs the normal browser under a cap of your choosing.
 
 Ctrl+T new tab, Ctrl+W close tab, Ctrl+D bookmark, Ctrl+L address bar, Ctrl+Tab next tab, Ctrl+1 to 9 a
 tab, Ctrl+R or F5 reload, Alt+Left and Alt+Right back and forward, Ctrl+plus, minus and 0
-zoom, Ctrl+F find, Ctrl+P print, Ctrl+Shift+N Private.
+zoom, Ctrl+F find, Ctrl+P print, Ctrl+Shift+N Private, Ctrl+Shift+T reopen a closed tab,
+Ctrl+H History (⌘Y on a Mac), Ctrl+J Downloads, Ctrl+Shift+O Bookmarks, Ctrl+, Settings.
+
+## Focus lockdown
+
+In Focus, the timer's menu has "Lock in for N minutes…". A warning says what happens,
+and you hold the button for a moment to start. Oxide then fills the screen, hides its
+buttons and refuses to close, minimize or switch modes until the timer ends.
+
+- The way out: hold Ctrl and Shift (⌘ and Shift on a Mac) and type U N L O C K. Oxide
+  then asks for Windows Hello or Touch ID. With neither set up, it unlocks after 60
+  seconds instead.
+- Mash keys (Escape, Alt+F4, Alt+Tab and the like) a few times and the way out shows on
+  screen.
+- It can't stop Ctrl+Alt+Delete, the power button or other monitors, and it doesn't
+  come back after a restart.
 
 ## What to send back
 

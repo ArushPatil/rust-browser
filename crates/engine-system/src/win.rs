@@ -504,7 +504,13 @@ thread_local! {
 /// Starts a sealed profile's WebView2 browser in `dir` without waiting for it, so the mode
 /// that uses the folder opens at once. Starting it takes most of a second on its own, and
 /// would hold the window still for that long.
-pub fn prewarm(dir: &std::path::Path, smartscreen: bool, quiet_network: bool, parent: isize) {
+pub fn prewarm(
+    dir: &std::path::Path,
+    smartscreen: bool,
+    quiet_network: bool,
+    in_private: bool,
+    parent: isize,
+) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2EnvironmentOptions,
     };
@@ -560,7 +566,19 @@ pub fn prewarm(dir: &std::path::Path, smartscreen: bool, quiet_network: bool, pa
                 let window = windows::Win32::Foundation::HWND(parent as *mut std::ffi::c_void);
                 // SAFETY: plain COM call on the interface thread; `parent` is the main
                 // window, which outlives the browser.
-                let asked = unsafe { environment.CreateCoreWebView2Controller(window, &view) };
+                // The view is made the way the mode's tabs are (InPrivate or not), so the
+                // profile they use is up too.
+                let asked = unsafe {
+                    match environment.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment10>() {
+                        Ok(environment) => environment
+                            .CreateCoreWebView2ControllerOptions()
+                            .and_then(|options| {
+                                options.SetIsInPrivateModeEnabled(in_private)?;
+                                environment.CreateCoreWebView2ControllerWithOptions(window, &options, &view)
+                            }),
+                        Err(_) => environment.CreateCoreWebView2Controller(window, &view),
+                    }
+                };
                 if let Err(error) = asked {
                     log::warn!("starting a sealed browser's view ahead: {error}");
                 }

@@ -38,7 +38,14 @@ pub use win::prewarm;
 
 /// Starts a sealed profile's browser ahead of time (Windows; WebKit needs no start).
 #[cfg(not(windows))]
-pub fn prewarm(_dir: &std::path::Path, _smartscreen: bool, _quiet_network: bool, _parent: isize) {}
+pub fn prewarm(
+    _dir: &std::path::Path,
+    _smartscreen: bool,
+    _quiet_network: bool,
+    _in_private: bool,
+    _parent: isize,
+) {
+}
 
 /// The interface view's outline while the suggestion list shows: the toolbar band
 /// across the whole width, and the list's card below it.

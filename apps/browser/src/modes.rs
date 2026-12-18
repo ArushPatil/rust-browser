@@ -483,7 +483,13 @@ pub fn warm(mode: Mode, rules: &Rc<Rules>, parent: isize) {
         return;
     };
     log::info!("{} mode's browser starting ahead", mode.label());
-    engine_system::prewarm(&dir, profile.smartscreen, profile.quiet_network, parent);
+    engine_system::prewarm(
+        &dir,
+        profile.smartscreen,
+        profile.quiet_network,
+        profile.in_private,
+        parent,
+    );
     RESERVED.with_borrow_mut(|reserved| reserved.push((mode, dir)));
 }
 
