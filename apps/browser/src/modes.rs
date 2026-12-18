@@ -123,7 +123,7 @@ pub struct Rules {
     /// How long Bank mode stays unlocked while another mode shows.
     pub unlock_away: Duration,
     pub clipboard_lifetime: Duration,
-    pub hide_from_capture: bool,
+    pub hide_from_capture: Cell<bool>,
     /// Warnings outside Bank mode offer "Open anyway".
     pub open_anyway: bool,
     /// How long an unused background tab keeps its page in Everyday and Private.
@@ -208,7 +208,7 @@ impl Rules {
                     .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
                     .unwrap_or(30.0),
             ),
-            hide_from_capture: policy.bank.hide_from_screen_capture.unwrap_or(true),
+            hide_from_capture: Cell::new(policy.bank.hide_from_screen_capture.unwrap_or(true)),
             open_anyway: policy.warnings.allow_open_anyway.unwrap_or(true),
             sleep_after: sleep_after(policy.everyday.sleep_minutes),
             disabled,

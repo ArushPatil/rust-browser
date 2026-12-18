@@ -20,11 +20,17 @@ pub const COMPACT_HEIGHT: f64 = 52.0;
 pub enum Command {
     /// The page loaded and wants the current state.
     Ready,
+    /// The interface has redrawn its bar in one row (`compact`) or two.
+    BarsDrawn {
+        compact: bool,
+    },
     /// Load what was typed in the address bar.
     Navigate {
         text: String,
     },
     NewTab,
+    /// Open the tab closed last in this mode again (Ctrl+Shift+T).
+    ReopenTab,
     /// Close a tab, or the active one when `id` is missing.
     CloseTab {
         id: Option<u64>,
@@ -111,6 +117,7 @@ impl Command {
         use engine_api::Shortcut as S;
         match shortcut {
             S::NewTab => Self::NewTab,
+            S::ReopenTab => Self::ReopenTab,
             S::CloseTab => Self::CloseTab { id: None },
             S::Reload => Self::Reload,
             S::FocusAddress => Self::FocusAddress,

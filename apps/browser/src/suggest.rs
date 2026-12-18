@@ -72,15 +72,30 @@ pub fn build(
     }
     let inline = history.and_then(|h| h.completion(query));
     let lower = trimmed.to_lowercase();
-    let mut seen: Vec<String> = Vec::new();
+    let engine = crate::address::search_engine();
+    let is_address = looks_like_address(trimmed);
+    // The search for exactly what was typed goes last, so one row is kept for it. An
+    // address leads with the site instead, and isn't offered as a search.
+    let typed_row = (!is_address).then(|| Suggestion {
+        kind: "typed",
+        title: trimmed.to_owned(),
+        detail: format!("{} Search", engine.name()),
+        text: trimmed.to_owned(),
+    });
+    let mut seen: Vec<String> = typed_row.iter().map(|row| row.text.clone()).collect();
+    let room = MAX_ROWS - usize::from(typed_row.is_some());
     let mut push = |items: &mut Vec<Suggestion>, row: Suggestion| {
         if items.len() < MAX_ROWS && !seen.contains(&row.text) {
             seen.push(row.text.clone());
             items.push(row);
         }
     };
-    let engine = crate::address::search_engine();
-    if looks_like_address(trimmed) {
+    let mut remote = remote
+        .iter()
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty() && !text.eq_ignore_ascii_case(trimmed));
+    // First, the most likely answer: the site being typed, else the engine's top guess.
+    if is_address {
         let address = match &inline {
             Some(rest) => format!("{trimmed}{rest}"),
             None => trimmed.to_owned(),
@@ -94,14 +109,14 @@ pub fn build(
                 text: address,
             },
         );
-    } else {
+    } else if let Some(top) = remote.next() {
         push(
             &mut items,
             Suggestion {
                 kind: "search",
-                title: trimmed.to_owned(),
-                detail: format!("{} Search", engine.name()),
-                text: trimmed.to_owned(),
+                title: top.to_owned(),
+                detail: String::new(),
+                text: top.to_owned(),
             },
         );
     }
@@ -113,6 +128,9 @@ pub fn build(
         })
         .take(2)
     {
+        if items.len() >= room {
+            break;
+        }
         push(
             &mut items,
             Suggestion {
@@ -125,6 +143,9 @@ pub fn build(
     }
     if let Some(history) = history {
         for entry in history.matches(trimmed, 4) {
+            if items.len() >= room {
+                break;
+            }
             let detail = bare(&entry.url).trim_end_matches('/').to_owned();
             let title = if entry.title.is_empty() {
                 detail.clone()
@@ -142,17 +163,21 @@ pub fn build(
             );
         }
     }
-    for text in remote.iter().filter(|text| text.trim() != trimmed).take(4) {
+    for text in remote.take(4) {
+        if items.len() >= room {
+            break;
+        }
         push(
             &mut items,
             Suggestion {
                 kind: "search",
-                title: text.clone(),
+                title: text.to_owned(),
                 detail: String::new(),
-                text: text.clone(),
+                text: text.to_owned(),
             },
         );
     }
+    items.extend(typed_row);
     Suggestions {
         query: query.to_owned(),
         inline,
@@ -290,15 +315,38 @@ mod tests {
     }
 
     #[test]
-    fn rows_put_the_typed_text_first() {
+    fn rows_put_the_likely_answer_first_and_the_typed_search_last() {
         let marks = [crate::bookmarks::Bookmark {
             title: "Rust".into(),
             url: "https://rust-lang.org/".into(),
         }];
-        let rows = build("rust", None, &marks, &["rust lang".into(), "rust".into()]);
+        let rows = build(
+            "rust",
+            None,
+            &marks,
+            &["rust lang".into(), "rust".into(), "rust game".into()],
+        );
         let kinds: Vec<_> = rows.items.iter().map(|row| row.kind).collect();
-        assert_eq!(kinds, ["search", "bookmark", "search"]);
-        assert_eq!(rows.items[2].text, "rust lang");
+        assert_eq!(kinds, ["search", "bookmark", "search", "typed"]);
+        assert_eq!(rows.items[0].text, "rust lang");
+        assert_eq!(rows.items[2].text, "rust game");
+        assert_eq!(rows.items[3].text, "rust");
+        assert!(rows.items[3].detail.ends_with(" Search"));
+        // No engine answer yet: the typed search is still there, last.
+        let kinds: Vec<_> = build("rust", None, &marks, &[])
+            .items
+            .iter()
+            .map(|row| row.kind)
+            .collect();
+        assert_eq!(kinds, ["bookmark", "typed"]);
+        // An address leads with the site; never more rows than fit.
+        let many: Vec<String> = (0..20).map(|n| format!("rust {n}")).collect();
+        let rows = build("rust", None, &marks, &many);
+        assert!(rows.items.len() <= MAX_ROWS);
+        assert_eq!(rows.items.last().map(|row| row.kind), Some("typed"));
+        let rows = build("rust-lang.org", None, &marks, &[]);
+        assert_eq!(rows.items[0].kind, "go");
+        assert!(rows.items.iter().all(|row| row.kind != "typed"));
         assert!(build("  ", None, &marks, &[]).items.is_empty());
     }
 }

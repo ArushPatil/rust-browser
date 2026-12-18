@@ -21,6 +21,9 @@ use engine_api::{Engine, LoadState, Url};
 use serde::Serialize;
 
 use super::Running;
+
+#[path = "selftest_more.rs"]
+mod more;
 use crate::modes::Mode;
 use crate::ui;
 
@@ -199,6 +202,8 @@ pub struct SelfTest {
     times: Vec<u128>,
     /// The Focus plan the person had before the Focus menu step changed it.
     plan: Option<crate::focus::Plan>,
+    /// Scratch for the steps that record the screen.
+    visual: more::Visual,
 }
 
 /// A sleeping tab must be back at its page within these, or the check fails.
@@ -255,6 +260,7 @@ impl SelfTest {
             saved: (0, 0, 0),
             ids: Vec::new(),
             times: Vec::new(),
+            visual: more::Visual::default(),
         })
     }
 
@@ -329,6 +335,44 @@ impl SelfTest {
             ("closing Bank deletes its storage", Self::bank_closed),
             ("Private keeps nothing between sessions", Self::private),
             ("switching modes quickly breaks nothing", Self::switch_storm),
+            (
+                "a new tab opens and closes without a white flash",
+                Self::new_tab_flash,
+            ),
+            (
+                "all twelve switches between the four modes are clean",
+                Self::mode_switch_pictures,
+            ),
+            (
+                "a storm of opening, closing and picking tabs leaves the right tab up",
+                Self::tab_storm,
+            ),
+            (
+                "switching modes mid-switch leaves one mode on screen",
+                Self::mode_storm,
+            ),
+            ("odd addresses load nothing unsafe", Self::odd_addresses),
+            ("a pop-up flood doesn't flood the tabs", Self::popup_flood),
+            (
+                "a page stuck in a loop doesn't stop the browser",
+                Self::stuck_page,
+            ),
+            (
+                "resizing mid-change keeps the page under the toolbar",
+                Self::resize_storm,
+            ),
+            (
+                "a closed tab comes back with Ctrl+Shift+T",
+                Self::reopen_closed,
+            ),
+            (
+                "Everyday's tabs come back after a restart",
+                Self::session_restore,
+            ),
+            (
+                "middle-click closes a tab; double-click on the tab row opens one",
+                Self::tab_row_clicks,
+            ),
             (
                 "Bank's activity log is signed and in order",
                 Self::activity_log,
@@ -1388,6 +1432,17 @@ impl SelfTest {
                 Progress::Wait
             }
             2 if self.after(2) => {
+                let kinds = &r.suggest_kinds;
+                if kinds.last() != Some(&"typed") {
+                    return Progress::Fail(format!(
+                        "the search for what was typed isn't the last row (rows: {kinds:?})"
+                    ));
+                }
+                if r.remote_answers > 0 && kinds.first() != Some(&"search") {
+                    return Progress::Fail(format!(
+                        "the engine's likeliest answer isn't the first row (rows: {kinds:?})"
+                    ));
+                }
                 self.stage = 3;
                 self.mark = Instant::now();
                 self.list_height = r.suggest_height;
@@ -2099,6 +2154,14 @@ setInterval(() => {{ let s = 0; for (let i = 0; i < 200000; i++) s += i % 7; spi
         ),
         "/popup" => "<!doctype html><title>popup opener</title><script>
 setTimeout(() => window.open('/child', '_blank'), 300);
+</script>"
+            .to_owned(),
+        "/flood" => "<!doctype html><title>flood</title><script>
+for (let i = 0; i < 30; i++) window.open('/page?n=flood' + i, '_blank');
+</script>"
+            .to_owned(),
+        "/spin" => "<!doctype html><title>spin</title><script>
+setTimeout(() => { for (;;) {} }, 200);
 </script>"
             .to_owned(),
         "/child" => "<!doctype html><title>child</title><script>

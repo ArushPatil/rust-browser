@@ -59,6 +59,10 @@ struct Asleep {
 /// How often the browser looks after background tabs.
 const TIDY_EVERY: Duration = Duration::from_secs(30);
 /// How often the log gets a line with the browser's total memory.
+/// The longest the old mode stays up waiting for the new mode's page to draw.
+const HANDOFF_WAIT: Duration = Duration::from_millis(800);
+/// The longest the page waits for the interface to redraw in one row before moving up.
+const COMPACT_WAIT: Duration = Duration::from_millis(150);
 const MEMORY_LOG_EVERY: Duration = Duration::from_secs(300);
 /// When memory is this full (percent), idle tabs sleep after `PRESSURE_IDLE` instead.
 const PRESSURE_LOAD: u32 = 85;
@@ -152,7 +156,15 @@ struct Space {
     sleep_after: Option<Duration>,
     /// When each tab was last reloaded by itself after its page's process stopped.
     reloaded: HashMap<u64, Instant>,
+    /// Tabs closed in this mode, newest last, to reopen with Ctrl+Shift+T. Gone when
+    /// the mode closes.
+    closed: Vec<Asleep>,
 }
+
+/// The most closed tabs a mode remembers.
+const CLOSED_KEPT: usize = 25;
+/// How often Everyday's open tabs are written down, if they changed.
+const SESSION_EVERY: Duration = Duration::from_secs(15);
 
 /// Starts a mode's engine.
 fn new_space(
@@ -179,6 +191,7 @@ fn new_space(
         asleep: HashMap::new(),
         sleep_after: setup.sleep_after,
         reloaded: HashMap::new(),
+        closed: Vec::new(),
     })
 }
 
@@ -319,6 +332,40 @@ impl Space {
             Some(info) if !tab.asleep => self.retire(id, info),
             _ => false,
         }
+    }
+
+    /// The address, title and icon of a tab, awake or asleep.
+    fn page_of(&self, id: u64) -> Option<Asleep> {
+        let tab = self.tabs.get(id)?;
+        if tab.asleep {
+            return self.asleep.get(&id).cloned();
+        }
+        let info = self.system.tab_info(tab.engine_tab)?;
+        let url = Url::parse(info.url.as_deref()?).ok()?;
+        Some(Asleep {
+            url,
+            title: info.title.unwrap_or_default(),
+            favicon: info.favicon,
+        })
+    }
+
+    /// Everyday's tabs as they would come back after a restart.
+    fn session(&self) -> crate::session::Session {
+        let active = self.tabs.active().map(|tab| tab.id);
+        let mut session = crate::session::Session::default();
+        for tab in self.tabs.iter() {
+            let Some(page) = self.page_of(tab.id) else {
+                continue;
+            };
+            if Some(tab.id) == active {
+                session.active = session.tabs.len();
+            }
+            session.tabs.push(crate::session::SavedTab {
+                url: page.url.to_string(),
+                title: page.title,
+            });
+        }
+        session.tidied()
     }
 
     /// Closes a tab's page, keeping its address, title and icon to reopen it.
@@ -549,6 +596,13 @@ struct Running {
     chrome_shape: Option<engine_system::Shape>,
     /// How many times the search engine sent suggestions (for the self-test).
     remote_answers: usize,
+    /// The kinds of the rows last sent to the interface, in order (for the self-test).
+    pub(crate) suggest_kinds: Vec<&'static str>,
+    /// Where Everyday's open tabs are written down; `None` keeps nothing (self-tests).
+    pub(crate) session_path: Option<std::path::PathBuf>,
+    /// What was last written there, and when it was last looked at.
+    session_written: String,
+    session_saved: Option<Instant>,
     /// The interface's last answer to a self-test measurement.
     probe: Option<String>,
     /// Windows' title bar is gone and the tab strip draws the window buttons.
@@ -578,6 +632,12 @@ struct Running {
     fullscreen: bool,
     /// One tab open, so the interface is the one-bar [`ui::COMPACT_HEIGHT`].
     compact: bool,
+    /// The bar is going down to one row and waits for the interface to redraw first,
+    /// so the page never moves up under a toolbar still drawn two rows tall: since when.
+    compacting: Option<Instant>,
+    /// A mode just left that stays on screen until the new mode's page has drawn, so
+    /// the switch never shows an empty window: which mode, and since when.
+    handoff: Option<(Mode, Instant)>,
     next_pressure: Instant,
     /// A tab picked while asleep that waits for memory the browser just freed to be
     /// handed back: (tab id, the memory level to wait for, when to wake it anyway,
@@ -613,8 +673,23 @@ impl Running {
     }
 
     fn page_bounds(&self) -> Bounds {
+        self.page_bounds_for(self.compact)
+    }
+
+    /// Where the page goes with the one-row bar (`compact`) or the two-row one.
+    fn page_bounds_for(&self, compact: bool) -> Bounds {
         let size = self.main.inner_size();
-        let top = self.chrome_height().min(size.height);
+        let top = if self.fullscreen {
+            0
+        } else {
+            let height = if compact {
+                ui::COMPACT_HEIGHT
+            } else {
+                ui::HEIGHT
+            };
+            (height * self.main.scale_factor()).round() as u32
+        }
+        .min(size.height);
         Bounds {
             x: 0,
             y: top as i32,
@@ -690,6 +765,7 @@ impl Running {
             space.pump_parked(&self.rules);
         }
         self.space.system.pump();
+        self.finish_handoff(false);
         for event in self.space.system.take_events() {
             match event {
                 EngineEvent::TabOpenedByPage(engine_tab) => {
@@ -1290,6 +1366,17 @@ impl Running {
     /// Closes a tab. Returns false when it was the last one, so the window should close.
     fn close_tab(&mut self, id: u64) -> bool {
         here("close_tab");
+        if let Some(page) = self.space.page_of(id)
+            && !ui::is_new_tab(page.url.as_str())
+            && page.url.scheme() != "data"
+        {
+            let closed = &mut self.space.closed;
+            closed.retain(|old| old.url != page.url);
+            closed.push(page);
+            if closed.len() > CLOSED_KEPT {
+                closed.remove(0);
+            }
+        }
         let Some(tab) = self.space.tabs.remove(id) else {
             return true;
         };
@@ -1308,10 +1395,10 @@ impl Running {
         true
     }
 
-    /// Hides the space showing, before another takes its place.
+    /// Gets the space showing ready to give way to another. It stays on screen until
+    /// the next one's page has drawn (see [`Self::finish_handoff`]).
     fn leave_space(&mut self) {
         self.set_fullscreen(false);
-        self.space.system.set_visible(false);
         if self.space.mode == Mode::Bank {
             let cleared = self.clipboard.cleared;
             self.clipboard.clear_now();
@@ -1321,11 +1408,17 @@ impl Running {
             }
             self.rules.bank_event("bank_left", &[]);
             self.bank_gate.left_at = Some(Instant::now());
-            if self.rules.hide_from_capture {
-                platform::hide_from_capture(native_handle(&self.main), false);
-            }
+            // The window stays out of screenshots until Bank's page is off screen
+            // (`bank_off_screen`).
         }
         self.notice = None;
+    }
+
+    /// Lets screenshots see the window again once Bank mode's page is gone from it.
+    fn bank_off_screen(&self) {
+        if self.space.mode != Mode::Bank && self.rules.hide_from_capture.get() {
+            platform::hide_from_capture(native_handle(&self.main), false);
+        }
     }
 
     /// Shows the space that just took the window.
@@ -1337,9 +1430,9 @@ impl Running {
             Mode::Bank => {
                 self.clipboard.watch();
                 self.bank_gate.left_at = None;
-                let hidden = self.rules.hide_from_capture
+                let hidden = self.rules.hide_from_capture.get()
                     && platform::hide_from_capture(native_handle(&self.main), true);
-                if self.rules.hide_from_capture
+                if self.rules.hide_from_capture.get()
                     && !hidden
                     && cfg!(any(windows, target_os = "macos"))
                 {
@@ -1357,6 +1450,36 @@ impl Running {
         } else {
             self.show_active(Focus::Page);
         }
+        // Where the page will sit once the bar matches this mode's tab count, so it
+        // doesn't move again when the bar changes.
+        let compact = self.space.tabs.iter().count() < 2;
+        let page = self.page_bounds_for(compact);
+        self.space.system.set_bounds(page);
+        self.shown = None;
+    }
+
+    /// Hides the mode just left once the new mode's page has drawn, or after a moment
+    /// anyway. Until then the interface keeps showing the old mode, so the bar, its
+    /// colour and the page all change together.
+    fn finish_handoff(&mut self, now: bool) {
+        let Some((mode, since)) = self.handoff else {
+            return;
+        };
+        if !now && !self.space.system.revealed() && since.elapsed() < HANDOFF_WAIT {
+            return;
+        }
+        self.handoff = None;
+        if let Some(old) = self.parked.iter_mut().find(|space| space.mode == mode) {
+            old.system.set_visible(false);
+        }
+        if mode == Mode::Bank {
+            self.bank_off_screen();
+        }
+        log::debug!(
+            "{} mode showed after {} ms",
+            self.space.mode.label(),
+            since.elapsed().as_millis()
+        );
         self.shown = None;
     }
 
@@ -1521,10 +1644,15 @@ impl Running {
                 }
             },
         };
+        // A switch still under way finishes first, so only one old mode is ever up.
+        self.finish_handoff(true);
         self.leave_space();
         let left = std::mem::replace(&mut self.space, next);
+        let left_mode = left.mode;
         self.parked.push(left);
         self.enter_space();
+        self.handoff = Some((left_mode, Instant::now()));
+        self.finish_handoff(false);
     }
 
     /// Closes the mode showing (its last tab closed) and goes back to Everyday. Returns
@@ -1533,6 +1661,7 @@ impl Running {
         if self.space.mode == Mode::Everyday {
             return false;
         }
+        self.finish_handoff(true);
         let Some(index) = self
             .parked
             .iter()
@@ -1548,10 +1677,15 @@ impl Running {
             self.rules
                 .bank_event("bank_closed", &[("storage", "wiped")]);
         }
-        // The engine closes, then its folder (if any) is deleted.
-        drop(closed);
-        platform::release_free_memory();
+        // Everyday shows first, then the closed mode's engine closes (and its folder, if
+        // any, is deleted), so no frame shows an empty window.
         self.enter_space();
+        let was_bank = closed.mode == Mode::Bank;
+        drop(closed);
+        if was_bank {
+            self.bank_off_screen();
+        }
+        platform::release_free_memory();
         true
     }
 
@@ -1568,6 +1702,100 @@ impl Running {
         self.focus_page();
     }
 
+    /// Opens the tab closed last in this mode again, where it was. Returns whether there
+    /// was one.
+    fn reopen_closed_tab(&mut self) -> bool {
+        let Some(page) = self.space.closed.pop() else {
+            return false;
+        };
+        self.notice = None;
+        self.open_new_tab(Some(page.url));
+        true
+    }
+
+    /// Writes Everyday's open tabs down if they changed (or `now`), so they come back
+    /// after a restart.
+    pub(crate) fn save_session(&mut self, now: bool) {
+        let Some(path) = self.session_path.clone() else {
+            return;
+        };
+        if !now
+            && self
+                .session_saved
+                .is_some_and(|at| at.elapsed() < SESSION_EVERY)
+        {
+            return;
+        }
+        let everyday = if self.space.mode == Mode::Everyday {
+            Some(&self.space)
+        } else {
+            self.parked
+                .iter()
+                .find(|space| space.mode == Mode::Everyday)
+        };
+        let Some(everyday) = everyday else {
+            return;
+        };
+        let session = everyday.session();
+        self.session_saved = Some(Instant::now());
+        let text = session.to_json();
+        if text == self.session_written {
+            return;
+        }
+        match session.save(&path) {
+            Ok(()) => self.session_written = text,
+            Err(error) => log::warn!("saving open tabs: {error}"),
+        }
+    }
+
+    /// Brings back the tabs Everyday had open last time, asleep but the one that was
+    /// showing, so starting costs no more than one page. Returns how many came back.
+    pub(crate) fn restore_session(&mut self) -> usize {
+        let Some(path) = self.session_path.clone() else {
+            return 0;
+        };
+        let Some(session) = crate::session::Session::load(&path) else {
+            return 0;
+        };
+        if self.space.mode != Mode::Everyday {
+            return 0;
+        }
+        let mut showing = None;
+        let mut count = 0;
+        for (index, saved) in session.tabs.iter().enumerate() {
+            let Ok(url) = Url::parse(&saved.url) else {
+                continue;
+            };
+            let id = self.space.tabs.add(engine_api::TabId(0), false);
+            if let Some(tab) = self.space.tabs.get_mut(id) {
+                tab.asleep = true;
+            }
+            let title = if saved.title.is_empty() {
+                url.host_str().unwrap_or("").to_owned()
+            } else {
+                saved.title.clone()
+            };
+            self.space.asleep.insert(
+                id,
+                Asleep {
+                    url,
+                    title,
+                    favicon: None,
+                },
+            );
+            if index == session.active || showing.is_none() {
+                showing = Some(id);
+            }
+            count += 1;
+        }
+        if let Some(id) = showing {
+            self.space.tabs.set_active(id);
+            self.show_active(Focus::Page);
+        }
+        log::info!("brought back {count} tabs from last time");
+        count
+    }
+
     fn activate(&mut self, id: u64) {
         if self.space.tabs.set_active(id) {
             self.notice = None;
@@ -1581,6 +1809,13 @@ impl Running {
         use ui::Command as C;
         let active = self.space.tabs.active().copied();
         match command {
+            C::BarsDrawn { compact } => {
+                if compact && self.compacting.is_some() {
+                    self.compacting = None;
+                    self.compact = true;
+                    self.relayout();
+                }
+            }
             C::Ready => {
                 self.shown = None;
                 self.interface_loads += 1;
@@ -1590,7 +1825,10 @@ impl Running {
                 self.navigate(&text);
             }
             C::Suggest { text } => self.suggest(text),
-            C::WindowClose => return false,
+            C::WindowClose => {
+                self.save_session(true);
+                return false;
+            }
             C::WindowMinimize => self.main.set_minimized(true),
             C::WindowMaximize => self.main.set_maximized(!self.main.is_maximized()),
             C::WindowDrag => {
@@ -1618,6 +1856,9 @@ impl Running {
                 }
             }
             C::NewTab => self.open_new_tab(None),
+            C::ReopenTab => {
+                self.reopen_closed_tab();
+            }
             C::CloseTab { id } => {
                 if let Some(id) = id.or(active.map(|tab| tab.id)) {
                     return self.close_tab(id);
@@ -1733,6 +1974,7 @@ impl Running {
             return;
         }
         let rows = crate::suggest::build(&text, Some(&self.history), self.bookmarks.items(), &[]);
+        self.suggest_kinds = rows.items.iter().map(|row| row.kind).collect();
         self.chrome.run_script(&rows.script());
         let remote_ok = matches!(mode, Mode::Everyday | Mode::Focus)
             && !crate::suggest::looks_like_address(&text)
@@ -1761,6 +2003,7 @@ impl Running {
         }
         let rows =
             crate::suggest::build(&query, Some(&self.history), self.bookmarks.items(), &found);
+        self.suggest_kinds = rows.items.iter().map(|row| row.kind).collect();
         self.chrome.run_script(&rows.script());
     }
 
@@ -1775,6 +2018,10 @@ impl Running {
     /// Sends the interface the current state if it changed, and updates the window title.
     fn sync_interface(&mut self) {
         here("sync_interface");
+        // Mid-switch, the interface keeps showing the old mode until the new page shows.
+        if self.handoff.is_some() {
+            return;
+        }
         let active = self.space.tabs.active().copied();
         let mut views = Vec::new();
         let mut active_info = None;
@@ -1892,9 +2139,26 @@ impl Running {
             self.shown = Some(state);
         }
         // The tab strip comes and goes with the second tab: the page moves to match.
+        // Growing, the view grows first so the strip has room; shrinking, the interface
+        // redraws in one row first and says so (`bars_drawn`), then the page moves up.
         if compact != self.compact {
-            self.compact = compact;
-            self.relayout();
+            if !compact {
+                self.compacting = None;
+                self.compact = false;
+                self.relayout();
+            } else if self.fullscreen
+                || self
+                    .compacting
+                    .is_some_and(|since| since.elapsed() >= COMPACT_WAIT)
+            {
+                self.compacting = None;
+                self.compact = true;
+                self.relayout();
+            } else if self.compacting.is_none() {
+                self.compacting = Some(Instant::now());
+            }
+        } else {
+            self.compacting = None;
         }
         if self.shown_title != window_title {
             self.main.set_title(&window_title);
@@ -2132,6 +2396,14 @@ impl App {
             suggest_card: None,
             chrome_shape: None,
             remote_answers: 0,
+            suggest_kinds: Vec::new(),
+            session_path: if self.selftest.is_some() || self.exit_when_ready {
+                None
+            } else {
+                crate::session::default_path()
+            },
+            session_written: String::new(),
+            session_saved: None,
             probe: None,
             frameless,
             window_active: true,
@@ -2151,6 +2423,8 @@ impl App {
             occluded: false,
             fullscreen: false,
             compact: true,
+            compacting: None,
+            handoff: None,
             next_pressure: now + pressure_every(),
             pending_wake: None,
             last_relief: None,
@@ -2168,7 +2442,10 @@ impl App {
             began.elapsed().as_millis()
         );
         running.relayout();
-        running.open_new_tab(self.start.take());
+        let start = self.start.take();
+        if start.is_some() || running.restore_session() == 0 {
+            running.open_new_tab(start);
+        }
         log::info!(
             "startup: first tab opened in {} ms",
             began.elapsed().as_millis()
@@ -2187,6 +2464,7 @@ impl App {
         running.pump();
         running.take_remote_suggestions();
         running.history.save_if_due();
+        running.save_session(false);
         if let Some(error) = running.fatal.take() {
             self.error = Some(error);
             event_loop.exit();
@@ -2196,6 +2474,7 @@ impl App {
             let next = running.commands.borrow_mut().pop_front();
             let Some(command) = next else { break };
             if !running.run(command) {
+                running.save_session(true);
                 event_loop.exit();
                 return;
             }
@@ -2322,13 +2601,25 @@ impl ApplicationHandler<UserEvent> for App {
             .pending_wake
             .is_some()
             .then(|| now + Duration::from_millis(50));
-        let wake = [clipboard, focus, test, room].into_iter().flatten().fold(
-            running
-                .next_tidy
-                .min(running.next_memory_log)
-                .min(running.next_pressure),
-            Instant::min,
-        );
+        // A tab or mode waiting to show, or the bar waiting to shrink, checks again soon.
+        let showing = (running.handoff.is_some()
+            || running.compacting.is_some()
+            || !running.space.system.revealed())
+        .then(|| now + Duration::from_millis(20));
+        if showing.is_some() {
+            running.pump();
+            running.sync_interface();
+        }
+        let wake = [clipboard, focus, test, room, showing]
+            .into_iter()
+            .flatten()
+            .fold(
+                running
+                    .next_tidy
+                    .min(running.next_memory_log)
+                    .min(running.next_pressure),
+                Instant::min,
+            );
         event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
     }
 
@@ -2343,6 +2634,7 @@ impl ApplicationHandler<UserEvent> for App {
         };
         match event {
             WindowEvent::CloseRequested => {
+                running.save_session(true);
                 event_loop.exit();
                 return;
             }

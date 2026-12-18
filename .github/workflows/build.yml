@@ -64,6 +64,12 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force shots | Out-Null
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          # Dark mode, as most people who reported flashes use it: a white flash shows
+          # plainly against the dark pages, and the pictures show the dark look.
+          $theme = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          New-Item -Path $theme -Force | Out-Null
+          Set-ItemProperty -Path $theme -Name AppsUseLightTheme -Value 0 -Type DWord
+          Set-ItemProperty -Path $theme -Name SystemUsesLightTheme -Value 0 -Type DWord
           $p = Start-Process -FilePath target\release\oxide.exe -ArgumentList '--self-test', "$PWD\shots\selftest-report.json" -PassThru
           # The self-test asks for pictures of the screen by writing shot-request files.
           while (-not $p.HasExited) {
@@ -87,7 +93,7 @@ jobs:
           $jpeg = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
           $quality = New-Object System.Drawing.Imaging.EncoderParameters 1
           $quality.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 70L
-          foreach ($shot in Get-ChildItem shots -Filter '*.png') {
+          foreach ($shot in Get-ChildItem shots\* -Include '*.png', '*.bmp') {
             $image = [System.Drawing.Image]::FromFile($shot.FullName)
             $width = [Math]::Min(1280, $image.Width)
             $height = [int]($image.Height * $width / $image.Width)
@@ -124,6 +130,7 @@ jobs:
             selftest-report.json
             selftest-report.log
             shots/*.png
+            shots/*.bmp
           if-no-files-found: warn
 
       - name: Package the Windows build
@@ -182,6 +189,8 @@ jobs:
         run: |
           mkdir -p shots
           sw_vers
+          # Dark mode, as on most of the Macs this will run on.
+          defaults write -g AppleInterfaceStyle -string Dark || true
           Oxide/Oxide.app/Contents/MacOS/oxide --self-test "$PWD/shots/selftest-report.json" &
           pid=$!
           # The self-test asks for pictures of the screen by writing shot-request files.

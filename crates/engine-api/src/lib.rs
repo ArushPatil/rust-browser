@@ -124,6 +124,8 @@ pub enum EngineEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shortcut {
     NewTab,
+    /// Ctrl+Shift+T: open the tab closed last again.
+    ReopenTab,
     CloseTab,
     Reload,
     FocusAddress,
@@ -165,6 +167,7 @@ impl Shortcut {
             _ if !ctrl || alt => return None,
             other => match other.to_ascii_lowercase().as_str() {
                 "t" if !shift => Self::NewTab,
+                "t" => Self::ReopenTab,
                 "n" if shift => Self::PrivateMode,
                 "d" if !shift => Self::Bookmark,
                 "w" if !shift => Self::CloseTab,
@@ -396,6 +399,10 @@ mod tests {
             Some(Shortcut::NewTab)
         );
         assert_eq!(Shortcut::for_key("t", false, false, false), None);
+        assert_eq!(
+            Shortcut::for_key("T", true, false, true),
+            Some(Shortcut::ReopenTab)
+        );
         assert_eq!(
             Shortcut::for_key("t", true, true, false),
             None,

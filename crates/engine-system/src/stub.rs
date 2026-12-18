@@ -44,6 +44,24 @@ impl SystemEngine {
         false
     }
 
+    pub fn bounds(&self) -> Bounds {
+        Bounds::default()
+    }
+
+    pub fn shown_tab(&self) -> Option<engine_api::TabId> {
+        None
+    }
+
+    pub fn is_visible(&self) -> bool {
+        false
+    }
+
+    pub fn revealed(&self) -> bool {
+        true
+    }
+
+    pub fn set_reveal_when_ready(&mut self, _on: bool) {}
+
     /// Does nothing on this platform.
     pub fn apply_theme(&self) {}
 

@@ -843,7 +843,10 @@
     seg.pending = mode;
     seg.pendingAt = performance.now();
     clearTimeout(seg.pendingTimer);
-    seg.pendingTimer = setTimeout(settlePending, 900);
+    // A new mode can take a moment to open, and the old one stays up until the new
+    // page draws, so the glass waits for the browser's answer rather than a clock.
+    seg.pendingNotice = state.notice ? state.notice.text : null;
+    seg.pendingTimer = setTimeout(settlePending, 3000);
     send({ cmd: "switch_mode", mode });
   }
   function waitingForHello() {
@@ -857,7 +860,7 @@
       seg.pendingTimer = setTimeout(settlePending, 900);
       return;
     }
-    if (performance.now() - seg.pendingAt < 800) return;
+    if (performance.now() - seg.pendingAt < 2900) return;
     seg.pending = null;
     if (!seg.drag) placeThumb(indexOf(state.mode));
   }
@@ -974,6 +977,10 @@
   function render() {
     // The tabs appear with the strip itself, so they don't slide in as well.
     const changed = placeBars();
+    // Going down to one row, the page moves up only once this frame is drawn.
+    if (changed && state.compact) {
+      requestAnimationFrame(() => requestAnimationFrame(() => send({ cmd: "bars_drawn", compact: true })));
+    }
     const was = drawn;
     if (changed) drawn = false;
     renderTabs();
@@ -1218,8 +1225,9 @@
       const lower = typed.trim().toLowerCase();
       let lastHead = null;
       rows.forEach((row, index) => {
-        // The first row is what was typed; the rest are grouped under a quiet heading.
-        const head = index === 0 ? null : heads[row.kind] || null;
+        // The first row is the likeliest answer and the last the search for exactly what
+        // was typed; those between are grouped under a quiet heading.
+        const head = index === 0 || row.kind === "typed" ? null : heads[row.kind] || null;
         if (head && head !== lastHead) {
           const h = document.createElement("div");
           h.className = "head";
@@ -1235,7 +1243,7 @@
         const text = document.createElement("span");
         text.className = "text";
         // Searches show what was typed plain and the rest bold, as search engines do.
-        if (row.kind === "search" && index > 0 && row.title.toLowerCase().startsWith(lower)) {
+        if (row.kind === "search" && row.title.toLowerCase().startsWith(lower)) {
           const rest = document.createElement("b");
           rest.textContent = row.title.slice(lower.length);
           text.append(row.title.slice(0, lower.length), rest);
@@ -1291,7 +1299,16 @@
   });
 
   window.ui = {
-    update(next) { state = next; render(); },
+    update(next) {
+      state = next;
+      // The browser said why it won't switch (turned off, couldn't open): spring back now.
+      if (seg.pending && state.mode !== seg.pending && state.notice
+          && state.notice.text !== seg.pendingNotice && !waitingForHello()) {
+        seg.pendingAt = 0;
+        settlePending();
+      }
+      render();
+    },
     suggestions(found) {
       if (!editing || !found || found.query !== typed) return;
       // Fill in the rest of a site's address after the caret, selected, so typing on
@@ -1390,12 +1407,14 @@
   });
   $("focus-text").addEventListener("click", () => (menuEl.hidden ? openMenu() : closeMenu()));
   // Empty tab strip is the window's title bar: drag it to move the window, double-click
-  // it to maximize. Without a frameless window, a double-click opens a tab instead.
+  // it to maximize. A double-click in the empty end of the tab row opens a tab, as in
+  // Safari; so does any double-click on the strip without a frameless window.
   const empty = (target) => target === $("strip") || target === tabsEl || target === $("grab") || target === $("lights");
   $("strip").addEventListener("mousedown", (e) => {
     if (e.button !== 0 || !empty(e.target) || !state || !state.frameless) return;
     e.preventDefault();
-    send({ cmd: e.detail >= 2 ? "window_maximize" : "window_drag" });
+    if (e.detail >= 2 && (e.target === tabsEl || e.target === $("grab"))) send({ cmd: "new_tab" });
+    else send({ cmd: e.detail >= 2 ? "window_maximize" : "window_drag" });
   });
   // With one tab, the toolbar's own empty space is the title bar.
   $("bar").addEventListener("mousedown", (e) => {
@@ -1428,6 +1447,7 @@
     const key = e.key.toLowerCase();
     let message = null;
     if (ctrl && e.shiftKey && key === "n") message = { cmd: "switch_mode", mode: "private" };
+    else if (ctrl && e.shiftKey && key === "t") message = { cmd: "reopen_tab" };
     else if (ctrl && key === "t") message = { cmd: "new_tab" };
     else if (ctrl && !e.shiftKey && key === "d") message = { cmd: "toggle_bookmark" };
     else if (ctrl && key === "w") message = { cmd: "close_tab" };

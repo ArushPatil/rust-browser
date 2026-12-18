@@ -313,6 +313,40 @@ pub fn hide_from_capture(window: isize, hide: bool) -> bool {
     }
 }
 
+/// A picture of part of the screen, cut down by keeping every `step`th pixel each way.
+/// Pixels are `[r, g, b]`, row by row from the top left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenGrab {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<[u8; 3]>,
+}
+
+impl ScreenGrab {
+    /// The pixel at `(x, y)`, or black outside the picture.
+    pub fn at(&self, x: u32, y: u32) -> [u8; 3] {
+        if x >= self.width || y >= self.height {
+            return [0, 0, 0];
+        }
+        self.pixels[(y * self.width + x) as usize]
+    }
+}
+
+/// Copies the screen rectangle at `(x, y)` (screen pixels), `width` by `height`, keeping
+/// every `step`th pixel. The self-test records the window with this many times a second
+/// to catch flashes and jumps. Only Windows can; elsewhere it returns `None`.
+pub fn grab_screen(x: i32, y: i32, width: u32, height: u32, step: u32) -> Option<ScreenGrab> {
+    #[cfg(windows)]
+    {
+        windows_impl::grab_screen(x, y, width, height, step.max(1))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, width, height, step);
+        None
+    }
+}
+
 /// Takes away Windows' title bar so the browser's own tab strip is the top of the
 /// window, keeping the window's resize edges, shadow, snapping and rounded corners.
 /// The browser draws its own close, minimize and maximize buttons. Returns whether it

@@ -539,3 +539,73 @@ pub(crate) fn show_error(title: &str, text: &str) {
         );
     }
 }
+
+/// See [`crate::grab_screen`].
+pub(crate) fn grab_screen(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    step: u32,
+) -> Option<crate::ScreenGrab> {
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC, SRCCOPY, SelectObject,
+    };
+    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return None;
+    }
+    let (w, h) = (width as i32, height as i32);
+    // SAFETY: plain GDI calls on handles made and freed here; the DIB's bits are read
+    // only while the bitmap lives, within the size it was made with.
+    unsafe {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return None;
+        }
+        let memory = CreateCompatibleDC(Some(screen));
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let grab = match CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+            Ok(bitmap) if !bits.is_null() => {
+                let old = SelectObject(memory, bitmap.into());
+                let copied = BitBlt(memory, 0, 0, w, h, Some(screen), x, y, SRCCOPY).is_ok();
+                let _ = GdiFlush();
+                let grab = copied.then(|| {
+                    let data = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+                    let (gw, gh) = (width.div_ceil(step), height.div_ceil(step));
+                    let mut pixels = Vec::with_capacity((gw * gh) as usize);
+                    for gy in 0..gh {
+                        for gx in 0..gw {
+                            let at = (((gy * step) * width + gx * step) * 4) as usize;
+                            pixels.push([data[at + 2], data[at + 1], data[at]]);
+                        }
+                    }
+                    crate::ScreenGrab {
+                        width: gw,
+                        height: gh,
+                        pixels,
+                    }
+                });
+                SelectObject(memory, old);
+                let _ = DeleteObject(bitmap.into());
+                grab
+            }
+            _ => None,
+        };
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        grab
+    }
+}

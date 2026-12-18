@@ -71,6 +71,8 @@ pub(crate) struct Shared {
     blocked: RefCell<Vec<(TabId, String, String)>>,
     /// Pages that couldn't load: the tab and the address.
     pub(crate) failed: RefCell<Vec<(TabId, String)>>,
+    /// When pages last opened windows, to stop floods.
+    pub(crate) popup_times: RefCell<Vec<Instant>>,
     pub(crate) profile: Profile,
     /// The WebView2 environment every tab of this engine uses: one browser process, and
     /// new tabs open without starting a new one. The interface's for a shared profile;
@@ -563,6 +565,11 @@ fn page_message(shared: &Shared, tab: TabId, from: &str, body: &str) {
 /// A page asked for a new window. The new window becomes a tab of ours that keeps its
 /// link to the page that opened it, so sign-in popups (banks, "Sign in with Google") can
 /// report back. Where that can't be done it opens as a plain new tab.
+/// At most this many page-opened windows in [`POPUP_WINDOW`]; more are stopped.
+/// Loose enough for someone opening links in new tabs as fast as they can click.
+const POPUP_LIMIT: usize = 6;
+const POPUP_WINDOW: Duration = Duration::from_secs(1);
+
 fn new_window(
     shared: &Weak<Shared>,
     opener: TabId,
@@ -572,6 +579,17 @@ fn new_window(
     let Some(shared) = shared.upgrade() else {
         return NewWindowResponse::Deny;
     };
+    // A page may open a few windows (a sign-in pop-up, a link in a new tab), not a flood.
+    {
+        let now = Instant::now();
+        let mut recent = shared.popup_times.borrow_mut();
+        recent.retain(|at| now.duration_since(*at) < POPUP_WINDOW);
+        if recent.len() >= POPUP_LIMIT {
+            log::warn!("tab {opener} tried to open too many windows; stopped {url}");
+            return NewWindowResponse::Deny;
+        }
+        recent.push(now);
+    }
     #[cfg(not(target_os = "macos"))]
     let _ = (opener, &features);
     #[cfg(target_os = "macos")]
@@ -663,7 +681,20 @@ pub struct SystemEngine {
     /// Hidden tabs WebView2 was asked to suspend.
     suspended: HashSet<TabId>,
     suspend_after: Option<Duration>,
+    /// The tab whose view shows now, if any.
+    shown: Option<TabId>,
+    /// A new tab made hidden, waiting for its page to draw before it shows: since when,
+    /// and whether it takes keyboard focus once shown. The tab that showed before stays
+    /// up meanwhile, so the window never shows an empty view.
+    revealing: Option<(TabId, Instant, bool)>,
+    /// Whether new tabs wait for their page before they show (the self-test turns this
+    /// off to measure the difference).
+    reveal_when_ready: bool,
 }
+
+/// The longest a new tab stays hidden waiting for its page; slow pages show their
+/// background colour after this, like any loading page.
+const REVEAL_WAIT: Duration = Duration::from_millis(600);
 
 impl SystemEngine {
     /// Creates the engine. Tab views are made on demand, one per tab, and share the
@@ -705,6 +736,7 @@ impl SystemEngine {
             closed_by_page: RefCell::default(),
             blocked: RefCell::default(),
             failed: RefCell::default(),
+            popup_times: RefCell::default(),
             profile,
             #[cfg(windows)]
             environment: RefCell::new(environment),
@@ -736,6 +768,9 @@ impl SystemEngine {
             hidden_since: HashMap::new(),
             suspended: HashSet::new(),
             suspend_after,
+            shown: None,
+            revealing: None,
+            reveal_when_ready: true,
         })
     }
 
@@ -830,7 +865,22 @@ impl SystemEngine {
     /// Shows `tab` (if the engine is visible) and hides the rest. Hidden tabs tell
     /// WebView2 to keep their memory low, and are suspended later in [`Self::tidy`].
     fn show_only(&mut self, tab: Option<TabId>) {
+        if let Some((waiting, _, _)) = self.revealing {
+            if tab == Some(waiting) && self.visible {
+                // Still drawing: whatever shows now stays until it's ready.
+                return;
+            }
+            if tab != Some(waiting) {
+                self.revealing = None;
+            }
+        }
+        self.show_now(tab, true);
+    }
+
+    /// Shows `tab` at once, with keyboard focus if `focus`, and hides the rest.
+    fn show_now(&mut self, tab: Option<TabId>, focus: bool) {
         let now = Instant::now();
+        self.shown = if self.visible { tab } else { None };
         // Show the new tab first and hide the rest after, so no frame shows no tab at all.
         let mut views: Vec<_> = self.webviews.iter().collect();
         views.sort_by_key(|(id, _)| Some(**id) != tab);
@@ -844,10 +894,61 @@ impl SystemEngine {
             if show {
                 self.hidden_since.remove(id);
                 self.suspended.remove(id);
-                let _ = webview.focus();
+                if focus {
+                    let _ = webview.focus();
+                }
             } else {
                 self.hidden_since.entry(*id).or_insert(now);
             }
+        }
+    }
+
+    /// Where the views go, in the window.
+    pub fn bounds(&self) -> Bounds {
+        self.shared.bounds.get()
+    }
+
+    /// The tab whose view is on screen, if any.
+    pub fn shown_tab(&self) -> Option<TabId> {
+        self.shown
+    }
+
+    /// Whether the engine's views are shown at all (the mode is on screen).
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// True unless a new tab is still waiting for its page before it shows.
+    pub fn revealed(&self) -> bool {
+        self.revealing.is_none()
+    }
+
+    /// Whether new tabs wait, hidden, for their page to draw before they show. On by
+    /// default; the self-test turns it off to measure the flash it prevents.
+    pub fn set_reveal_when_ready(&mut self, on: bool) {
+        self.reveal_when_ready = on;
+    }
+
+    /// Shows the waiting tab once its page has drawn something, or after [`REVEAL_WAIT`].
+    fn reveal_if_ready(&mut self) {
+        let Some((tab, since, focus)) = self.revealing else {
+            return;
+        };
+        let ready = since.elapsed() >= REVEAL_WAIT
+            || self.shared.info.borrow().get(&tab).is_none_or(|info| {
+                info.crashed.is_some()
+                    || matches!(
+                        info.load,
+                        Some(LoadState::HeadParsed | LoadState::Complete | LoadState::Stopped)
+                    )
+            });
+        if !ready {
+            return;
+        }
+        self.revealing = None;
+        log::debug!("tab {tab} shows after {} ms", since.elapsed().as_millis());
+        if self.order.active() == Some(tab) {
+            self.show_now(Some(tab), focus);
         }
     }
 
@@ -921,7 +1022,8 @@ impl SystemEngine {
 impl Engine for SystemEngine {
     fn open_tab(&mut self, url: &Url) -> Result<TabId, EngineError> {
         let tab = self.shared.allocate(url.as_str());
-        let webview = match build_tab(&self.shared, tab, Some(url), self.visible) {
+        let wait = self.reveal_when_ready;
+        let webview = match build_tab(&self.shared, tab, Some(url), self.visible && !wait) {
             Ok(webview) => webview,
             Err(error) => {
                 self.shared.info.borrow_mut().remove(&tab);
@@ -932,7 +1034,13 @@ impl Engine for SystemEngine {
         #[cfg(target_os = "macos")]
         self.shared.pending.borrow_mut().insert(tab);
         self.order.push_and_activate(tab);
-        self.show_only(Some(tab));
+        if wait {
+            // Made hidden: it shows once its page has drawn (see `reveal_if_ready`).
+            self.revealing = Some((tab, Instant::now(), false));
+            self.hidden_since.entry(tab).or_insert_with(Instant::now);
+        } else {
+            self.show_only(Some(tab));
+        }
         Ok(tab)
     }
 
@@ -944,6 +1052,12 @@ impl Engine for SystemEngine {
             .webviews
             .remove(&tab)
             .ok_or(EngineError::NoSuchTab(tab))?;
+        if self.revealing.is_some_and(|(waiting, _, _)| waiting == tab) {
+            self.revealing = None;
+        }
+        if self.shown == Some(tab) {
+            self.shown = None;
+        }
         // The next tab shows before this one goes, so the window never shows bare for a
         // frame between them.
         if let Some(next) = self.order.remove(tab) {
@@ -986,6 +1100,13 @@ impl Engine for SystemEngine {
     }
 
     fn focus(&mut self) {
+        let active = self.order.active();
+        if let Some((tab, _, focus)) = self.revealing.as_mut()
+            && Some(*tab) == active
+        {
+            *focus = true;
+            return;
+        }
         if let Some(webview) = self.order.active().and_then(|tab| self.webviews.get(&tab)) {
             let _ = webview.focus();
         }
@@ -1094,6 +1215,7 @@ impl Engine for SystemEngine {
         crate::hang::note("pump");
         #[cfg(target_os = "macos")]
         self.apply_rules();
+        self.reveal_if_ready();
         let adopted = std::mem::take(&mut *self.shared.adopted.borrow_mut());
         for (tab, webview) in adopted {
             self.adopt(tab, webview);
