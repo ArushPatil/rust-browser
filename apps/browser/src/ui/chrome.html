@@ -1505,6 +1505,17 @@
       if (sel >= rows.length) sel = -1;
       renderSuggest();
     },
+    // A mode is opening (its engine is starting): move the glass there now, as a click does.
+    going(mode) {
+      const index = [...segments].findIndex((el) => el.dataset.mode === mode);
+      if (index < 0 || !state || state.mode === mode || seg.pending === mode) return;
+      placeThumb(index);
+      seg.pending = mode;
+      seg.pendingAt = performance.now();
+      seg.pendingNotice = state.notice ? state.notice.text : null;
+      clearTimeout(seg.pendingTimer);
+      seg.pendingTimer = setTimeout(settlePending, 3000);
+    },
     // For the self-test: how the mode switch's glass last moved, and whether it rests.
     forceMotion() { seg.forced = true; },
     probe() {

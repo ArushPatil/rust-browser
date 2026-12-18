@@ -515,6 +515,7 @@ impl SelfTest {
             self.stage = 1;
             self.mark = Instant::now();
             self.ids.clear();
+            self.visual.failures.clear();
         }
         let long = "a".repeat(6000);
         let total = ODD.len() + 1;

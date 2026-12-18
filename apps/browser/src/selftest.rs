@@ -431,6 +431,7 @@ impl SelfTest {
         self.count = 0;
         self.ids.clear();
         self.times.clear();
+        self.visual = more::Visual::default();
         self.mark = Instant::now();
         false
     }

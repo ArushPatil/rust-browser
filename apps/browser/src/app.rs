@@ -58,11 +58,13 @@ struct Asleep {
 
 /// How often the browser looks after background tabs.
 const TIDY_EVERY: Duration = Duration::from_secs(30);
-/// How often the log gets a line with the browser's total memory.
+/// How long the interface gets to start moving before a new mode's engine starts.
+const OPEN_AFTER: Duration = Duration::from_millis(60);
 /// The longest the old mode stays up waiting for the new mode's page to draw.
 const HANDOFF_WAIT: Duration = Duration::from_millis(800);
 /// The longest the page waits for the interface to redraw in one row before moving up.
 const COMPACT_WAIT: Duration = Duration::from_millis(150);
+/// How often the log gets a line with the browser's total memory.
 const MEMORY_LOG_EVERY: Duration = Duration::from_secs(300);
 /// When memory is this full (percent), idle tabs sleep after `PRESSURE_IDLE` instead.
 const PRESSURE_LOAD: u32 = 85;
@@ -610,6 +612,9 @@ struct Running {
     pub(crate) lock_test_keys: Vec<crate::lockdown::Press>,
     /// The self-test's stand-in for the password prompt, which would wait for a person.
     pub(crate) lock_fake_answer: Option<platform::Verification>,
+    /// A mode that isn't open yet, asked for: the interface shows the switch starting
+    /// first, then the mode's engine starts (which holds this thread for a moment).
+    pub(crate) opening: Option<(Mode, Instant)>,
     /// A sheet covers the whole window, so the interface view does too.
     pub(crate) overlay: bool,
     /// Where Everyday's open tabs are written down; `None` keeps nothing (self-tests).
@@ -1633,8 +1638,21 @@ impl Running {
 
     fn open_mode(&mut self, mode: Mode) {
         if mode == self.space.mode {
+            self.opening = None;
             return;
         }
+        let parked = self.parked.iter().any(|space| space.mode == mode);
+        if !parked && self.opening.is_none_or(|(asked, _)| asked != mode) {
+            // Starting an engine takes this thread for a moment: move the mode switch's
+            // glass first, so the switch is seen to start at once.
+            let name = serde_json::to_string(&mode).unwrap_or_default();
+            self.chrome.run_script(&format!(
+                "window.ui && window.ui.going && window.ui.going({name});"
+            ));
+            self.opening = Some((mode, Instant::now()));
+            return;
+        }
+        self.opening = None;
         let next = match self.parked.iter().position(|space| space.mode == mode) {
             Some(index) => self.parked.remove(index),
             None => match new_space(
@@ -2604,6 +2622,7 @@ impl App {
             lock_wait: Duration::from_secs(60),
             lock_test_keys: Vec::new(),
             lock_fake_answer: None,
+            opening: None,
             overlay: false,
             session_path: if self.selftest.is_some() || self.exit_when_ready {
                 None
@@ -2819,13 +2838,22 @@ impl ApplicationHandler<UserEvent> for App {
             running.pump();
             running.sync_interface();
         }
+        // A mode asked for that isn't open yet starts once the interface has moved.
+        let opening = running.opening.map(|(mode, at)| {
+            let due = at + OPEN_AFTER;
+            if now >= due {
+                running.open_mode(mode);
+                running.sync_interface();
+            }
+            due.max(now + Duration::from_millis(5))
+        });
         // Lockdown reads its keys often, and counts down a wait by the second.
         let locked = running.lockdown.is_some().then(|| {
             running.check_lockdown();
             running.sync_interface();
             now + Duration::from_millis(100)
         });
-        let wake = [clipboard, focus, test, room, showing, locked]
+        let wake = [clipboard, focus, test, room, showing, locked, opening]
             .into_iter()
             .flatten()
             .fold(

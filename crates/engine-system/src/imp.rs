@@ -193,6 +193,7 @@ fn build_tab(
         .with_new_window_req_handler(move |url, features| new_window(&popup, tab, url, features))
         .with_navigation_handler(move |url| allow_navigation(&check, tab, url))
         .with_initialization_script(crate::profile::PRIVACY_SCRIPT)
+        .with_initialization_script(crate::profile::POPUP_SCRIPT)
         .with_incognito(shared.profile.in_private);
     if crate::profile::youtube_ads_blocked() {
         builder =

@@ -46,6 +46,12 @@ pub enum Tracking {
     Strict,
 }
 
+/// The script every frame gets: a page opens a window (`window.open`) only straight after
+/// a click or key press, as Chrome and Safari allow, so a page can't open a flood of them.
+/// Links opened in new tabs aren't touched.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub const POPUP_SCRIPT: &str = "(()=>{try{const ua=navigator.userActivation;if(!ua)return;const open=window.open;window.open=function(){if(!ua.isActive)return null;return open.apply(this,arguments);};}catch(e){}})();";
+
 /// The script every page gets: tells sites, as the `Sec-GPC` header does, that the
 /// person doesn't want their data sold or shared (Global Privacy Control).
 pub const PRIVACY_SCRIPT: &str = "try{Object.defineProperty(Navigator.prototype,'globalPrivacyControl',{get(){return true},configurable:true});}catch(e){}";

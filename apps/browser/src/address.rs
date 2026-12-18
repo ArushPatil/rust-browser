@@ -65,9 +65,10 @@ fn as_address(text: &str) -> Option<Url> {
     if text.is_empty() || text.contains(char::is_whitespace) {
         return None;
     }
-    // Already a full URL with a scheme we can load.
+    // Already a full URL with a scheme we can load. Not `file:`: files on this computer
+    // aren't opened from the address bar (a bank's browser shouldn't show them to pages).
     if let Ok(url) = Url::parse(text)
-        && matches!(url.scheme(), "http" | "https" | "file" | "data" | "about")
+        && matches!(url.scheme(), "http" | "https" | "data" | "about")
     {
         return Some(url);
     }
