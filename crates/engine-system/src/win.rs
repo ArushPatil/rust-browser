@@ -495,17 +495,22 @@ thread_local! {
     /// folder, with where its start reports.
     static WARM: RefCell<Vec<(std::path::PathBuf, std::sync::mpsc::Receiver<Option<Environment>>)>> =
         const { RefCell::new(Vec::new()) };
+    /// A hidden view in each browser started ahead: Edge starts the browser itself only
+    /// for a first view. Closed once the mode's own first tab is up.
+    static SPARE: RefCell<Vec<(std::path::PathBuf, webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 /// Starts a sealed profile's WebView2 browser in `dir` without waiting for it, so the mode
 /// that uses the folder opens at once. Starting it takes most of a second on its own, and
 /// would hold the window still for that long.
-pub fn prewarm(dir: &std::path::Path, smartscreen: bool, quiet_network: bool) {
+pub fn prewarm(dir: &std::path::Path, smartscreen: bool, quiet_network: bool, parent: isize) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2EnvironmentOptions,
     };
     use webview2_com::{
-        CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
+        CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+        CreateCoreWebView2EnvironmentCompletedHandler,
     };
     if WARM.with_borrow(|warm| warm.iter().any(|(folder, _)| folder == dir)) {
         return;
@@ -522,16 +527,45 @@ pub fn prewarm(dir: &std::path::Path, smartscreen: bool, quiet_network: bool) {
     let options = ICoreWebView2EnvironmentOptions::from(options);
     let (tx, rx) = std::sync::mpsc::channel();
     let started = std::time::Instant::now();
+    let folder_for_view = dir.to_owned();
     let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
         move |result, environment| {
-            match &result {
-                Ok(()) => log::info!(
-                    "a sealed WebView2 browser was ready ahead, after {} ms",
-                    started.elapsed().as_millis()
-                ),
-                Err(error) => log::warn!("starting a sealed browser ahead: {error}"),
+            if let Err(error) = &result {
+                log::warn!("starting a sealed browser ahead: {error}");
             }
-            let _ = tx.send(result.ok().and(environment));
+            let environment = result.ok().and(environment);
+            if let Some(environment) = &environment {
+                // The hidden view that makes Edge start the browser now.
+                let folder = folder_for_view;
+                let view = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+                    move |result, controller| {
+                        match (result, controller) {
+                            (Ok(()), Some(controller)) => {
+                                // SAFETY: plain COM call on the interface thread.
+                                let _ = unsafe { controller.SetIsVisible(false) };
+                                log::info!(
+                                    "a sealed WebView2 browser was up ahead, after {} ms",
+                                    started.elapsed().as_millis()
+                                );
+                                SPARE.with_borrow_mut(|spare| spare.push((folder, controller)));
+                            }
+                            (Err(error), _) => {
+                                log::warn!("starting a sealed browser's view ahead: {error}")
+                            }
+                            _ => {}
+                        }
+                        Ok(())
+                    },
+                ));
+                let window = windows::Win32::Foundation::HWND(parent as *mut std::ffi::c_void);
+                // SAFETY: plain COM call on the interface thread; `parent` is the main
+                // window, which outlives the browser.
+                let asked = unsafe { environment.CreateCoreWebView2Controller(window, &view) };
+                if let Err(error) = asked {
+                    log::warn!("starting a sealed browser's view ahead: {error}");
+                }
+            }
+            let _ = tx.send(environment);
             Ok(())
         },
     ));
@@ -574,4 +608,19 @@ pub(crate) fn take_warm(dir: &std::path::Path) -> Option<Environment> {
         }
     );
     environment
+}
+
+/// Closes the hidden view kept in the browser started ahead in `dir`: the mode's own tab
+/// now keeps that browser going.
+pub(crate) fn release_spare(dir: &std::path::Path) {
+    SPARE.with_borrow_mut(|spare| {
+        spare.retain(|(folder, controller)| {
+            if folder != dir {
+                return true;
+            }
+            // SAFETY: plain COM call on the interface thread.
+            let _ = unsafe { controller.Close() };
+            false
+        })
+    });
 }

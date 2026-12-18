@@ -2238,7 +2238,7 @@ impl Running {
                 let open =
                     mode == self.space.mode || self.parked.iter().any(|space| space.mode == mode);
                 if !open && self.rules.enabled(mode) {
-                    modes::warm(mode, &self.rules);
+                    modes::warm(mode, &self.rules, native_handle(&self.main));
                 }
             }
             C::OpenInEveryday { url } => {

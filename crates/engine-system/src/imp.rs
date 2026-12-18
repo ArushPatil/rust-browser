@@ -293,6 +293,9 @@ fn build_tab(
             );
             *environment = Some(webview.environment());
         }
+        if let Some(dir) = &shared.profile.data_dir {
+            crate::win::release_spare(dir);
+        }
     }
     #[cfg(windows)]
     crate::win::attach(&webview, tab, shared);

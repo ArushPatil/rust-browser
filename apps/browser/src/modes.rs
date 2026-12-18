@@ -472,7 +472,7 @@ fn fresh_sealed_dir(mode: Mode) -> PathBuf {
 /// Starts a sealed mode's browser ahead of time, in the folder its next setup will use,
 /// so opening the mode doesn't hold the window still. Does nothing for the others, or
 /// when that mode already has a browser waiting.
-pub fn warm(mode: Mode, rules: &Rc<Rules>) {
+pub fn warm(mode: Mode, rules: &Rc<Rules>, parent: isize) {
     if !mode.sealed()
         || RESERVED.with_borrow(|reserved| reserved.iter().any(|(held, _)| *held == mode))
     {
@@ -483,7 +483,7 @@ pub fn warm(mode: Mode, rules: &Rc<Rules>) {
         return;
     };
     log::info!("{} mode's browser starting ahead", mode.label());
-    engine_system::prewarm(&dir, profile.smartscreen, profile.quiet_network);
+    engine_system::prewarm(&dir, profile.smartscreen, profile.quiet_network, parent);
     RESERVED.with_borrow_mut(|reserved| reserved.push((mode, dir)));
 }
 
