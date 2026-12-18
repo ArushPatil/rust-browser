@@ -558,8 +558,20 @@ pub(crate) fn take_warm(dir: &std::path::Path) -> Option<Environment> {
         let index = warm.iter().position(|(folder, _)| folder == dir)?;
         Some(warm.remove(index).1)
     })?;
-    match rx.try_recv() {
+    let environment = match rx.try_recv() {
         Ok(environment) => environment,
-        Err(_) => webview2_com::wait_with_pump(rx).ok().flatten(),
-    }
+        Err(_) => {
+            log::info!("waiting for the browser started ahead");
+            webview2_com::wait_with_pump(rx).ok().flatten()
+        }
+    };
+    log::info!(
+        "browser started ahead: {}",
+        if environment.is_some() {
+            "used"
+        } else {
+            "failed, starting afresh"
+        }
+    );
+    environment
 }

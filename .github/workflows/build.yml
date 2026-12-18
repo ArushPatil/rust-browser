@@ -106,7 +106,7 @@ jobs:
             $small.Dispose(); $image.Dispose(); $stream.Dispose()
           }
           if (Test-Path selftest-report.json) { Get-Content selftest-report.json }
-          if (Test-Path selftest-report.log) { Select-String -Path selftest-report.log -Pattern 'self-test |startup:|ERROR|WARN' | ForEach-Object { $_.Line } }
+          if (Test-Path selftest-report.log) { Select-String -Path selftest-report.log -Pattern 'self-test |startup:|ERROR|WARN|ahead|opened in' | ForEach-Object { $_.Line } }
           if ($p.ExitCode -ne 0) { Write-Error "self-test failed (exit code $($p.ExitCode))"; exit 1 }
 
       - name: Time startup, first run and second run

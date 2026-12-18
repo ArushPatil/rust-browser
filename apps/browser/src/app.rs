@@ -1786,6 +1786,7 @@ impl Running {
         if mode == self.space.mode {
             return;
         }
+        let began = Instant::now();
         let next = match self.parked.iter().position(|space| space.mode == mode) {
             Some(index) => self.parked.remove(index),
             None => match new_space(
@@ -1820,7 +1821,13 @@ impl Running {
         let left = std::mem::replace(&mut self.space, next);
         let left_mode = left.mode;
         self.parked.push(left);
+        let engine_ms = began.elapsed().as_millis();
         self.enter_space();
+        log::info!(
+            "{} mode opened in {} ms (engine {engine_ms} ms)",
+            mode.label(),
+            began.elapsed().as_millis()
+        );
         self.handoff = Some((left_mode, Instant::now()));
         self.finish_handoff(false);
     }

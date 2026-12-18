@@ -482,6 +482,7 @@ pub fn warm(mode: Mode, rules: &Rc<Rules>) {
     let Some(dir) = profile.data_dir else {
         return;
     };
+    log::info!("{} mode's browser starting ahead", mode.label());
     engine_system::prewarm(&dir, profile.smartscreen, profile.quiet_network);
     RESERVED.with_borrow_mut(|reserved| reserved.push((mode, dir)));
 }
